@@ -181,7 +181,9 @@ bool parseServoCommand(const String& cmd, int targets[NUM_SERVOS], Print& out) {
     if (op.length() > 0) {
       int idx, target;
       if (!parseOp(op, idx, target)) {
-        out.printf("ERR: Cannot read '%s'. Use 0,=120 for an angle or 0,+45 for a step, or send HELP. Nothing was moved.\n", op.c_str());
+        out.printf("ERR: Cannot read '%s'. %s Nothing was moved.\n", op.c_str(),
+                   isDigit(op[0]) ? "Use 0,=120 for an angle or 0,+45 for a step. The servo is 0 to 3, or its pin."
+                                  : "Send HELP to see the commands.");
         return false;
       }
       if (used[idx]) {
