@@ -1,2 +1,7 @@
 # Python
 __pycache__/
+venv/
+.venv/
+
+# The colours that sorter/sort_by_colour.py has learned
+colours.ini
