@@ -15,6 +15,12 @@
 //     "IK,X=8,Y=0,Z=5"      -> Move end effector to (8,0,5) in cm
 //     "IK,X=8,Y=0,Z=5,G=45" -> Same + set gripper to 45°
 //
+//   SORTING:
+//     "TEACH,PICK"   -> Store this position as the pick place, also BIN1 and BIN2
+//     "TEACH,OPEN"   -> Store this gripper angle as open, also CLOSED
+//     "GO,PICK"      -> Go to a stored position or gripper angle
+//     "SORT,1"       -> Pick up and put into bin 1, or 2 with "SORT,2"
+//
 //   UTILITIES:
 //     "HOME"    -> Move to home position (all 90°)
 //     "STATUS"  -> Print current angles and position
@@ -72,6 +78,9 @@ static_assert(ELBOW_STRAIGHT_AT == 90 || FOREARM <= BASE_HEIGHT,
 // The shoulder angle for turning with the hand high above the table
 constexpr int RAISED_SHOULDER = 150;
 static_assert(RAISED_SHOULDER <= SERVO_MAX[1], "SERVO_MAX of the shoulder must be at least RAISED_SHOULDER.");
+
+// Time for the gripper to take hold or let go before the arm moves on
+constexpr int GRIP_TIME_MS = 400;
 
 // Servos go to whole degrees, so a height can be off by this much (in cm)
 constexpr float ROUNDING = 0.02 * (UPPER_ARM + FOREARM);
@@ -215,6 +224,87 @@ bool moveTo(const int targets[NUM_SERVOS]) {
   return wayIsFree(targets) ? glideMany(targets) : travelTo(targets);
 }
 
+// --- Taught positions and sorting ------------------------------------------
+// Positions are stored as servo angles, and stay when the power is off.
+
+constexpr int NUM_PLACES = 5;
+enum { AT_PICK, AT_BIN1, AT_BIN2, GRIP_OPEN, GRIP_CLOSED };
+const char* const PLACE_NAMES[NUM_PLACES] = {"PICK", "BIN1", "BIN2", "OPEN", "CLOSED"};
+
+int  places[NUM_PLACES][NUM_SERVOS];
+bool taught[NUM_PLACES];
+
+void loadPlaces() {
+  for (int i = 0; i < NUM_PLACES; ++i) {
+    taught[i] = memory.isKey(PLACE_NAMES[i]) &&
+                memory.getBytes(PLACE_NAMES[i], places[i], sizeof places[i]) == sizeof places[i];
+  }
+}
+
+// Returns -1 if there is no place with that name
+int placeNamed(const String& name) {
+  for (int i = 0; i < NUM_PLACES; ++i) if (name == PLACE_NAMES[i]) return i;
+  return -1;
+}
+
+// PICK, BIN1 and BIN2 are about the arm, OPEN and CLOSED only about the gripper
+void usePlace(int place, int targets[NUM_SERVOS]) {
+  if (place == GRIP_OPEN || place == GRIP_CLOSED) targets[3] = places[place][3];
+  else for (int i = 0; i < 3; ++i) targets[i] = places[place][i];
+}
+
+void teach(int place, Print& out) {
+  currentAngles(places[place]);
+  taught[place] = memory.putBytes(PLACE_NAMES[place], places[place], sizeof places[place]) == sizeof places[place];
+  if (taught[place]) out.printf("OK: %s is stored\n", PLACE_NAMES[place]);
+  else out.println("ERR: The board could not store that.");
+}
+
+// Names everything that is not taught yet. Returns false if there is something.
+bool allTaught(std::initializer_list<int> needed, Print& out) {
+  bool all = true;
+  for (int place : needed) {
+    if (taught[place]) continue;
+    out.print(all ? "ERR: Not taught yet: " : ", ");
+    out.print(PLACE_NAMES[place]);
+    all = false;
+  }
+  if (!all) out.println(". Nothing was moved.");
+  return all;
+}
+
+void goTo(int place, Print& out) {
+  int targets[NUM_SERVOS];
+  currentAngles(targets);
+  if (!allTaught({place}, out)) return;
+  usePlace(place, targets);
+  if (refuseOutsideLimits(targets, out)) return;
+  report(travelTo(targets), "OK: Moved", out);
+}
+
+// Picks something up and puts it into a bin. The arm cannot feel whether it
+// really holds something.
+void sortInto(int bin, Print& out) {
+  // Check everything before the first movement
+  if (!allTaught({AT_PICK, bin, GRIP_OPEN, GRIP_CLOSED}, out)) return;
+
+  int openAtPick[NUM_SERVOS], closedAtPick[NUM_SERVOS], closedAtBin[NUM_SERVOS], openAtBin[NUM_SERVOS];
+  usePlace(AT_PICK, openAtPick);   usePlace(GRIP_OPEN, openAtPick);
+  usePlace(AT_PICK, closedAtPick); usePlace(GRIP_CLOSED, closedAtPick);
+  usePlace(bin, closedAtBin);      usePlace(GRIP_CLOSED, closedAtBin);
+  usePlace(bin, openAtBin);        usePlace(GRIP_OPEN, openAtBin);
+  if (refuseOutsideLimits(openAtPick, out) || refuseOutsideLimits(closedAtBin, out)) return;
+  if (openAtPick[3] == closedAtPick[3]) {
+    out.println("ERR: OPEN and CLOSED are the same gripper angle. Teach one of them again. Nothing was moved.");
+    return;
+  }
+
+  bool finished = travelTo(openAtPick) && glideMany(closedAtPick) && waitAndListen(GRIP_TIME_MS)
+               && travelTo(closedAtBin) && glideMany(openAtBin) && waitAndListen(GRIP_TIME_MS)
+               && travelTo(HOME_ANGLES);
+  report(finished, bin == AT_BIN1 ? "OK: SORT 1 movement finished" : "OK: SORT 2 movement finished", out);
+}
+
 // --- Command Parsing -------------------------------------------------------
 
 // Reads a number such as 8, -2.5 or +0.5, and says no to anything else
@@ -263,6 +353,10 @@ void showHelp(Print& out) {
   out.println("Commands:");
   out.println("  IK,X=8,Y=0,Z=5[,G=45]  - Move the hand to a point in cm [and the gripper to 45°]");
   out.println("  0,=120 or 1,+45        - Move one servo to an angle or by a step");
+  out.println("  TEACH,PICK             - Store this position. Also: BIN1, BIN2");
+  out.println("  TEACH,OPEN             - Store this gripper angle. Also: CLOSED");
+  out.println("  GO,PICK                - Go to what is stored under a name");
+  out.println("  SORT,1 or SORT,2       - Pick up and put into bin 1 or 2");
   out.println("  HOME                   - Move to home position");
   out.println("  STATUS                 - Show current state");
   out.println("  STOP                   - Stop at once, also in the middle of a movement");
@@ -277,6 +371,9 @@ void showStatus(Print& out) {
   forwardKinematics(angles, x, y, z);
   out.println("=== ARM STATUS ===");
   out.printf("Position: X=%.1f Y=%.1f Z=%.1f cm\n", shown(x), shown(y), shown(z));
+  out.print("Taught:");
+  for (int i = 0; i < NUM_PLACES; ++i) if (taught[i]) out.printf(" %s", PLACE_NAMES[i]);
+  out.println();
   report(true, "OK", out);
 }
 
@@ -290,6 +387,17 @@ void handleLine(const String& cmd, Print& out) {
     showStatus(out);
   } else if (cmd == "HOME") {
     report(moveTo(HOME_ANGLES), "OK: Moved to HOME position", out);
+  } else if (cmd.startsWith("TEACH,") || cmd.startsWith("GO,")) {
+    String name = cmd.substring(cmd.indexOf(',') + 1);
+    name.trim();
+    int place = placeNamed(name);
+    if (place < 0) out.println("ERR: There is no such name. Use PICK, BIN1, BIN2, OPEN or CLOSED. Nothing was moved.");
+    else if (cmd.startsWith("GO,")) goTo(place, out);
+    else teach(place, out);
+  } else if (cmd.startsWith("SORT")) {
+    if (cmd == "SORT,1") sortInto(AT_BIN1, out);
+    else if (cmd == "SORT,2") sortInto(AT_BIN2, out);
+    else out.println("ERR: Use SORT,1 or SORT,2. Nothing was moved.");
   } else if (cmd.startsWith("IK")) {
     float x, y, z;
     if (!parseIKCommand(cmd, x, y, z, targets[3])) {
@@ -324,6 +432,7 @@ void setup() {
 
   startServos();
   startBluetooth();
+  loadPlaces();
   Serial.println("Ready! Send HELP to see the commands.");
 }
 
