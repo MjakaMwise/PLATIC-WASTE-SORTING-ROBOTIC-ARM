@@ -16,6 +16,11 @@ REPO = Path(__file__).resolve().parent.parent
 ARM = "RoboticArmControl"
 CALIBRATION = "Servo_BLE_Serial_Callibration_Code_ESP32DevModule"
 
+# Instructions for run() that teach everything SORT needs. PICK, BIN1 and BIN2
+# are taught in steps 2, 4 and 6. The gripper is open at 130 and closed at 70.
+TEACH_ALL = ["usb IK,X=5,Y=-7,Z=1", "usb TEACH,PICK", "usb IK,X=0,Y=8,Z=3", "usb TEACH,BIN1",
+             "usb IK,X=5,Y=6,Z=3", "usb TEACH,BIN2", "usb 3,=130", "usb TEACH,OPEN", "usb 3,=70", "usb TEACH,CLOSED"]
+
 _folder = tempfile.TemporaryDirectory(prefix="simulated-esp32-")
 atexit.register(_folder.cleanup)
 

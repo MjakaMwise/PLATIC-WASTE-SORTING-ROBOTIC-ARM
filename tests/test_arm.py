@@ -9,7 +9,7 @@ import random
 import re
 import unittest
 
-from tests.simulated_board import ARM, CALIBRATION, REPO, build, run, scratch_file
+from tests.simulated_board import ARM, CALIBRATION, REPO, TEACH_ALL, build, run, scratch_file
 
 HOME = [90, 90, 90, 90]
 
@@ -205,7 +205,7 @@ class Commands(ArmTest):
             shoulder, elbow = chance.randrange(0, 181, 10), chance.randrange(0, 181, 10)
             x, y, z = (chance.randrange(low, 11) for low in (0, -10, 0))
             return chance.choice([f"usb 1,={shoulder}", f"usb 2,={elbow}", f"usb 1,={shoulder};2,={elbow}"] * 3 + [
-                f"usb IK,X={x},Y={y},Z={z}", "usb HOME",
+                f"usb IK,X={x},Y={y},Z={z}", "usb HOME", "usb TEACH,PICK", "usb GO,PICK",
                 f"after {chance.randrange(50, 3000)} usb STOP"])
 
         for straight_at in (90, 0):
@@ -284,6 +284,113 @@ class Movement(ArmTest):
         steps = run(build(SERVO_PINS="{13, 14, 34, 27}"), "usb 0,=100")
         self.assertTrue(any(line.startswith("ERR") and "34" in line for line in steps[0].usb), steps[0].usb)
         self.assertRefused(steps[1])
+
+
+class Sorting(ArmTest):
+    def setUp(self):
+        self.flash = scratch_file("flash")
+
+    def play(self, *instructions, **settings):
+        return run(build(**settings), *instructions, flash=self.flash)
+
+    def teach(self, **settings):
+        """Teaches everything and returns the angles of base, shoulder and elbow."""
+        steps = self.play(*TEACH_ALL, **settings)
+        for step in steps[1:]:
+            self.assertDone(step)
+        return {name: steps[number].angles[:3] for name, number in (("PICK", 2), ("BIN1", 4), ("BIN2", 6))}
+
+    def test_sort_carries_the_thing_from_the_pick_place_to_the_bin(self):
+        for straight_at in (90, 0):
+            self.flash.unlink(missing_ok=True)
+            places = self.teach(ELBOW_STRAIGHT_AT=straight_at)
+            for number in (1, 2):
+                with self.subTest(straight_at=straight_at, bin=number):
+                    # On a new day, the positions are still there
+                    _, step = self.play(f"usb SORT,{number}", ELBOW_STRAIGHT_AT=straight_at)
+                    self.assertRegex(step.usb[-1], f"^OK: SORT {number} ")
+
+                    times = [time for time, _ in step.moves]
+                    moves = [angles for _, angles in step.moves]
+
+                    def first(start, wanted):
+                        return next(i for i in range(start, len(moves)) if wanted(moves[i]))
+
+                    # It comes with the gripper open, closes it, and waits a moment
+                    at_pick = first(0, lambda angles: angles[:3] == places["PICK"])
+                    closed = first(at_pick, lambda angles: angles[3] == 70)
+                    self.assertEqual(moves[at_pick][3], 130)
+                    self.assertEqual(moves[closed][:3], places["PICK"])
+                    self.assertGreater(times[closed + 1] - times[closed], 300)
+
+                    # It keeps the gripper closed until it is at the bin
+                    letting_go = first(closed, lambda angles: angles[3] > 70)
+                    opened = first(closed, lambda angles: angles[3] == 130)
+                    self.assertEqual(moves[letting_go][:3], places[f"BIN{number}"])
+                    self.assertEqual(moves[opened][:3], places[f"BIN{number}"])
+                    self.assertGreater(times[opened + 1] - times[opened], 300)
+
+                    # It only turns with the hand high above the table, and ends at HOME
+                    for before, angles in zip(moves, moves[1:]):
+                        if angles[0] != before[0]:
+                            self.assertGreater(body(angles, straight_at)[1][2], 4)
+                    self.assertEqual(step.angles, HOME)
+
+    def test_go_returns_to_what_was_taught(self):
+        places = self.teach()
+        steps = self.play("usb 3,=100", "usb go, pick ", "usb GO,BIN1", "usb GO,BIN2", "usb GO,OPEN", "usb GO,CLOSED")
+        for step, name in zip(steps[2:5], ("PICK", "BIN1", "BIN2")):
+            self.assertDone(step)
+            self.assertEqual(step.angles, places[name] + [100])
+        self.assertEqual(steps[5].angles, places["BIN2"] + [130])
+        self.assertEqual(steps[6].angles, places["BIN2"] + [70])
+
+    def test_status_names_what_is_taught(self):
+        steps = self.play("usb TEACH,PICK", "usb TEACH,OPEN", "usb STATUS")
+        self.assertIn("Taught: PICK OPEN", steps[3].usb)
+
+    def test_sort_needs_everything_it_uses(self):
+        for forgotten in ("PICK", "BIN1", "OPEN", "CLOSED"):
+            with self.subTest(forgotten=forgotten):
+                self.flash.unlink(missing_ok=True)
+                steps = self.play(*(line for line in TEACH_ALL if line != f"usb TEACH,{forgotten}"), "usb SORT,1")
+                self.assertRefused(steps[-1])
+                self.assertIn(forgotten, steps[-1].usb[0])
+        self.flash.unlink()
+        steps = self.play(*(line for line in TEACH_ALL if line != "usb TEACH,BIN2"), "usb SORT,1", "usb SORT,2")
+        self.assertDone(steps[-2])
+        self.assertRefused(steps[-1])
+
+    def test_a_gripper_that_would_not_move_is_refused(self):
+        self.teach()
+        steps = self.play("usb 3,=130", "usb TEACH,CLOSED", "usb SORT,1")
+        self.assertRefused(steps[3])
+
+    def test_what_is_not_a_place_or_a_bin(self):
+        self.teach()
+        lines = ["TEACH", "TEACH,", "TEACH,FOO", "TEACH,PICK,BIN1", "GO", "GO,", "GO,HOME", "GOING,PICK", "SORT",
+                 "SORT,", "SORT,0", "SORT,3", "SORT,12", "SORT,1,2", "SORT 1"]
+        for line, step in zip(lines, self.play(*("usb " + line for line in lines))[1:]):
+            with self.subTest(line=line):
+                self.assertRefused(step)
+
+    def test_limits_that_were_narrowed_after_teaching(self):
+        self.teach()
+        steps = self.play("usb SORT,1", "usb GO,BIN1", "usb SORT,2", SERVO_MAX="{170, 180, 180, 180}")
+        self.assertRefused(steps[1])
+        self.assertRefused(steps[2])
+        self.assertDone(steps[3])
+
+    def test_stop_at_any_moment_of_a_sort(self):
+        self.teach()
+        length = self.play("usb SORT,1")[1].time
+        for moment in range(100, length - 1000, 700):
+            with self.subTest(moment=moment):
+                steps = self.play(f"after {moment} usb STOP", "usb SORT,1", "wait 1000", "usb SORT,1")
+                self.assertRegex(steps[2].usb[-1], "^ERR: Stopped")
+                self.assertLess(steps[2].time - steps[1].time, moment + 100)
+                self.assertEqual(steps[3].moves, [])
+                self.assertRegex(steps[4].usb[-1], "^OK: SORT 1")
 
 
 class Bluetooth(ArmTest):
