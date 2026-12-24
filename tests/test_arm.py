@@ -227,7 +227,9 @@ class Commands(ArmTest):
                                              (90, "IK,X=9,Y=0,Z=-1", "Z=0 is the table"),
                                              (90, "IK,X=-8,Y=1,Z=5", "Base"),
                                              (90, "IK,X=8,Y=0,Z=5,G=200", "Gripper"),
-                                             (90, "1,=0", "into the table")):
+                                             (90, "1,=0", "into the table"),
+                                             (90, "5,=20", "0 to 3"),
+                                             (90, "TEACH PICK", "HELP")):
             with self.subTest(command=command, straight_at=straight_at):
                 _, step = run(build(ELBOW_STRAIGHT_AT=straight_at), f"usb {command}")
                 self.assertRefused(step)
