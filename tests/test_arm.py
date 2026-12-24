@@ -227,6 +227,25 @@ class Commands(ArmTest):
                 self.assertRefused(step)
                 self.assertIn(reason, step.usb[0])
 
+    def test_commands_in_the_readme(self):
+        text = (REPO / "README.md").read_text(encoding="utf-8")
+        a_command = r"(?:IK|TEACH|GO|SORT|HOME|STATUS|STOP|HELP|\d+,[=+-])[^`\n]*"
+        for straight_at in (90, 0):
+            board = build(ELBOW_STRAIGHT_AT=straight_at)
+
+            # Every one of them works, on an arm that stands at HOME and knows its places
+            for command in sorted(set(re.findall(f"`({a_command})`", text))):
+                with self.subTest(command=command, straight_at=straight_at):
+                    self.assertDone(run(board, *TEACH_ALL, "usb HOME", f"usb {command}")[-1])
+
+            # The example for teaching works from the first line to the last
+            example = re.findall(f"^{a_command}$", text, re.M)
+            self.assertEqual((example[0][:3], example[-1]), ("IK,", "SORT,1"))
+            for command, step in zip(example, run(board, *(f"usb {command}" for command in example))[1:]):
+                with self.subTest(command=command, straight_at=straight_at):
+                    self.assertDone(step)
+
+
 class Movement(ArmTest):
     def test_slow_and_in_steps_of_one_degree(self):
         start, step = run(build(), "usb 0,=180;1,=130")
