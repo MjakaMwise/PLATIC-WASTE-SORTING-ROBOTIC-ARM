@@ -25,8 +25,8 @@
 // nothing moves.
 //
 // Coordinate system:
-//   Origin at base center
-//   X: forward, Y: left, Z: up
+//   Origin on the table, under the center of the base
+//   X: forward (where the arm points at HOME), Y: left, Z: up
 //   All distances in cm
 
 #include <math.h>
@@ -42,8 +42,15 @@ constexpr int NUM_SERVOS   = 4;
 // >>>> EDIT THESE PINS TO MATCH YOUR WIRING <<<<
 const int SERVO_PINS[NUM_SERVOS] = {13, 14, 26, 27}; // Base, Shoulder, Elbow, Gripper
 
+// >>>> HOW IS YOUR ELBOW MOUNTED? 90 or 0 <<<<
+// This is the angle of the elbow servo at which the arm is straight.
+//   90: at HOME the forearm is in line with the upper arm. It can bend up and down.
+//    0: at HOME the forearm hangs down at a right angle. It can only bend down.
+// The one-minute check in the README shows which one is right for your arm.
+constexpr int ELBOW_STRAIGHT_AT = 90;
+
 // Arm dimensions (in cm)
-constexpr float BASE_HEIGHT = 5.0;   // Height from base to shoulder
+constexpr float BASE_HEIGHT = 5.0;   // Height from table to shoulder
 constexpr float UPPER_ARM   = 5.0;   // Shoulder to elbow
 constexpr float FOREARM     = 5.0;   // Elbow to end effector
 
@@ -58,87 +65,154 @@ constexpr int STEP_DELAY_MS = 20;
 
 #include "arm_basics.h" // uses the settings above
 
+static_assert(ELBOW_STRAIGHT_AT == 90 || ELBOW_STRAIGHT_AT == 0, "ELBOW_STRAIGHT_AT must be 90 or 0.");
+static_assert(ELBOW_STRAIGHT_AT == 90 || FOREARM <= BASE_HEIGHT,
+              "The forearm hangs down at HOME and would hit the table. Put the arm on a box and add its height to BASE_HEIGHT.");
+
+// The shoulder angle for turning with the hand high above the table
+constexpr int RAISED_SHOULDER = 150;
+static_assert(RAISED_SHOULDER <= SERVO_MAX[1], "SERVO_MAX of the shoulder must be at least RAISED_SHOULDER.");
+
+// Servos go to whole degrees, so a height can be off by this much (in cm)
+constexpr float ROUNDING = 0.02 * (UPPER_ARM + FOREARM);
+
 // --- Math Utilities --------------------------------------------------------
 
 float radToDeg(float rad) { return rad * 180.0 / PI; }
 float degToRad(float deg) { return deg * PI / 180.0; }
 
-static inline int clampAngle(long a) {
-  if (a < 0)   return 0;
-  if (a > 180) return 180;
-  return (int)a;
-}
+// How the elbow is mounted decides what its servo angle means. The bend is
+// 0° when the arm is straight and positive when the forearm points up from there.
+float elbowBend(float servoAngle) { return ELBOW_STRAIGHT_AT == 90 ? servoAngle - 90 : -servoAngle; }
+float elbowServo(float bend)      { return ELBOW_STRAIGHT_AT == 90 ? bend + 90 : -bend; }
 
 // --- Forward Kinematics ----------------------------------------------------
-// Calculate end effector position from current servo angles
-void forwardKinematics(float& x, float& y, float& z) {
-  float baseAngle = degToRad(s[0].angle);      // Base rotation
-  float shoulderAngle = degToRad(s[1].angle);  // Shoulder pitch
-  float elbowAngle = degToRad(s[2].angle);     // Elbow pitch
-  
+// Calculate end effector position from servo angles
+void forwardKinematics(const int angles[NUM_SERVOS], float& x, float& y, float& z) {
+  float baseAngle = degToRad(angles[0] - 90);      // 0 = forward, positive = left
+  float shoulderAngle = degToRad(angles[1] - 90);  // 0 = level, positive = up
+  float forearmAngle = shoulderAngle + degToRad(elbowBend(angles[2]));
+
   // Calculate in 2D plane first (ignoring base rotation)
-  float shoulderZ = BASE_HEIGHT;
-  float elbowZ = shoulderZ + UPPER_ARM * sin(shoulderAngle - PI/2);
-  float elbowR = UPPER_ARM * cos(shoulderAngle - PI/2);
-  
-  float endZ = elbowZ + FOREARM * sin(shoulderAngle + elbowAngle - PI);
-  float endR = elbowR + FOREARM * cos(shoulderAngle + elbowAngle - PI);
-  
+  float endR = UPPER_ARM * cos(shoulderAngle) + FOREARM * cos(forearmAngle);
+  float endZ = BASE_HEIGHT + UPPER_ARM * sin(shoulderAngle) + FOREARM * sin(forearmAngle);
+
   // Apply base rotation to get 3D coordinates
   x = endR * cos(baseAngle);
   y = endR * sin(baseAngle);
   z = endZ;
 }
 
+// Rounds for printing, so that nobody has to read "-0.0"
+float shown(float cm) { return round(cm * 10) / 10 + 0.0f; }
+
+// How high the lowest part of the arm is: the elbow or the hand
+float lowestPoint(const int angles[NUM_SERVOS]) {
+  float x, y, z;
+  forwardKinematics(angles, x, y, z);
+  return min(z, (float)(BASE_HEIGHT + UPPER_ARM * sin(degToRad(angles[1] - 90))));
+}
+
+// How far the hand is in front of the middle of the base, less than 0 is behind.
+// Only a hand below the shoulder counts, because it could hit the base.
+float inFrontOfBase(const int angles[NUM_SERVOS]) {
+  const int forward[NUM_SERVOS] = {90, angles[1], angles[2], angles[3]};
+  float x, y, z;
+  forwardKinematics(forward, x, y, z);
+  return z < BASE_HEIGHT ? x : 0;
+}
+
 // --- Inverse Kinematics ----------------------------------------------------
 // Calculate servo angles needed to reach target position
-// Returns true if solution found, false if unreachable
-bool inverseKinematics(float targetX, float targetY, float targetZ, 
-                       int& baseAngle, int& shoulderAngle, int& elbowAngle, Print& out) {
-  
+// If it is unreachable, this says why and returns false
+bool inverseKinematics(float targetX, float targetY, float targetZ,
+                       int targets[NUM_SERVOS], Print& out) {
+  if (targetZ < 0) {
+    out.println("ERR: Z=0 is the table, so Z cannot be smaller than 0. Nothing was moved.");
+    return false;
+  }
+
   // Step 1: Calculate base angle (rotation around Z-axis)
-  float baseRad = atan2(targetY, targetX);
-  baseAngle = clampAngle((long)radToDeg(baseRad));
-  
+  float baseDeg = 90 + radToDeg(atan2(targetY, targetX));
+
   // Step 2: Work in 2D plane (cylindrical coordinates)
   float targetR = sqrt(targetX * targetX + targetY * targetY); // Horizontal distance
   float targetH = targetZ - BASE_HEIGHT;  // Height relative to shoulder
-  
+
   // Distance from shoulder to target
   float distance = sqrt(targetR * targetR + targetH * targetH);
-  
-  // Check if target is reachable
+
+  // Check if target is reachable. How near it can be depends on how far the elbow bends.
+  float maxBend = degToRad(max(fabs(elbowBend(SERVO_MIN[2])), fabs(elbowBend(SERVO_MAX[2]))));
   float maxReach = UPPER_ARM + FOREARM;
-  float minReach = fabs(UPPER_ARM - FOREARM);
-  
-  if (distance > maxReach || distance < minReach) {
+  float minReach = sqrt(UPPER_ARM * UPPER_ARM + FOREARM * FOREARM + 2 * UPPER_ARM * FOREARM * cos(maxBend));
+
+  if (distance > maxReach + 0.01 || distance < minReach - 0.01) {
     out.printf("ERR: Out of reach. That point is %.1f cm from the shoulder, the arm reaches %.1f to %.1f cm. Nothing was moved.\n",
                distance, minReach, maxReach);
     return false;
   }
-  
-  // Step 3: Calculate elbow angle using law of cosines
-  // cos(elbow) = (upper² + forearm² - distance²) / (2 * upper * forearm)
-  float cosElbow = (UPPER_ARM * UPPER_ARM + FOREARM * FOREARM - distance * distance) 
-                   / (2.0 * UPPER_ARM * FOREARM);
-  cosElbow = constrain(cosElbow, -1.0, 1.0);
-  
-  float elbowRad = acos(cosElbow);
-  // For "elbow down" configuration (more natural), use PI - elbowRad
-  elbowRad = PI - elbowRad;
-  
-  // Step 4: Calculate shoulder angle
+
+  // Step 3: Calculate how far the elbow is bent using law of cosines
+  float cosBend = (distance * distance - UPPER_ARM * UPPER_ARM - FOREARM * FOREARM)
+                  / (2.0 * UPPER_ARM * FOREARM);
+  float bend = acos(constrain(cosBend, -1.0, 1.0));
+
+  // Step 4: Calculate shoulder angle. The elbow can be above the line from
+  // shoulder to hand (side -1) or below it (side 1). Above is better, because
+  // it keeps the arm away from the table.
   float alpha = atan2(targetH, targetR);  // Angle to target from shoulder
-  float beta = acos((UPPER_ARM * UPPER_ARM + distance * distance - FOREARM * FOREARM) 
-                    / (2.0 * UPPER_ARM * distance));
-  
-  float shoulderRad = alpha + beta;
-  
-  // Convert to servo angles (90° = horizontal)
-  shoulderAngle = clampAngle((long)radToDeg(shoulderRad + PI/2));
-  elbowAngle = clampAngle((long)radToDeg(elbowRad));
-  
+  int angles[NUM_SERVOS];
+  memcpy(angles, targets, sizeof angles);
+  for (int side = -1; side <= 1; side += 2) {
+    float shoulderRad = alpha - side * atan2(FOREARM * sin(bend), UPPER_ARM + FOREARM * cos(bend));
+
+    // Convert to servo angles (90° = horizontal)
+    angles[0] = lround(baseDeg);
+    angles[1] = lround(90 + radToDeg(shoulderRad));
+    angles[2] = lround(elbowServo(side * radToDeg(bend)));
+
+    bool possible = outsideLimits(angles) < 0 && lowestPoint(angles) >= -ROUNDING;
+    if (possible || side < 0) memcpy(targets, angles, sizeof angles);
+    if (possible) return true;
+  }
+
+  // Neither of the two works. Say what is wrong with the first one.
+  if (!refuseOutsideLimits(targets, out)) {
+    out.println("ERR: The elbow would have to go below the table. Nothing was moved.");
+  }
+  return false;
+}
+
+// --- Moving without hitting the table or the base ---------------------------
+
+// Goes through the steps of glideMany() without moving anything
+bool wayIsFree(const int targets[NUM_SERVOS]) {
+  int angles[NUM_SERVOS];
+  currentAngles(angles);
+  // If it is too low or too far back already, that may only get better
+  float lowest = min(lowestPoint(angles), -ROUNDING);
+  float back   = min(inFrontOfBase(angles), -ROUNDING);
+  while (stepTowards(angles, targets)) {
+    if (lowestPoint(angles) < lowest || inFrontOfBase(angles) < back) return false;
+  }
   return true;
+}
+
+// Goes there with the arm raised on the way: up, turn, down.
+// Returns false if STOP came.
+bool travelTo(const int targets[NUM_SERVOS]) {
+  int angles[NUM_SERVOS];
+  currentAngles(angles);
+  angles[1] = max(angles[1], RAISED_SHOULDER);
+  if (!glideMany(angles)) return false;
+  for (int i = 0; i < NUM_SERVOS; ++i) if (i != 1) angles[i] = targets[i];
+  return glideMany(angles) && glideMany(targets);
+}
+
+// Straight there if the way is free, otherwise with the arm raised
+bool moveTo(const int targets[NUM_SERVOS]) {
+  return wayIsFree(targets) ? glideMany(targets) : travelTo(targets);
 }
 
 // --- Command Parsing -------------------------------------------------------
@@ -197,10 +271,12 @@ void showHelp(Print& out) {
 }
 
 void showStatus(Print& out) {
+  int angles[NUM_SERVOS];
   float x, y, z;
-  forwardKinematics(x, y, z);
+  currentAngles(angles);
+  forwardKinematics(angles, x, y, z);
   out.println("=== ARM STATUS ===");
-  out.printf("Position: X=%.2f Y=%.2f Z=%.2f cm\n", x, y, z);
+  out.printf("Position: X=%.1f Y=%.1f Z=%.1f cm\n", shown(x), shown(y), shown(z));
   report(true, "OK", out);
 }
 
@@ -213,25 +289,28 @@ void handleLine(const String& cmd, Print& out) {
   } else if (cmd == "STATUS") {
     showStatus(out);
   } else if (cmd == "HOME") {
-    report(glideMany(HOME_ANGLES), "OK: Moved to HOME position", out);
+    report(moveTo(HOME_ANGLES), "OK: Moved to HOME position", out);
   } else if (cmd.startsWith("IK")) {
     float x, y, z;
     if (!parseIKCommand(cmd, x, y, z, targets[3])) {
       out.println("ERR: Cannot read that. Use: IK,X=8,Y=0,Z=5[,G=45]. Nothing was moved.");
       return;
     }
-    if (!inverseKinematics(x, y, z, targets[0], targets[1], targets[2], out)) return;
-    if (refuseOutsideLimits(targets, out)) return;
-    out.printf("IK: Target (%.2f, %.2f, %.2f) -> Base=%d° Shoulder=%d° Elbow=%d°\n",
+    if (!inverseKinematics(x, y, z, targets, out)) return;
+    out.printf("IK: Target (%.1f, %.1f, %.1f) -> Base=%d° Shoulder=%d° Elbow=%d°\n",
                x, y, z, targets[0], targets[1], targets[2]);
-    if (!glideMany(targets)) {
+    if (!moveTo(targets)) {
       out.println("ERR: Stopped on the way.");
       return;
     }
     // Verify with forward kinematics
-    forwardKinematics(x, y, z);
-    out.printf("OK: Reached (%.2f, %.2f, %.2f)\n", x, y, z);
+    forwardKinematics(targets, x, y, z);
+    out.printf("OK: Reached (%.1f, %.1f, %.1f)\n", shown(x), shown(y), shown(z));
   } else if (parseServoCommand(cmd, targets, out)) {
+    if (!wayIsFree(targets)) {
+      out.println("ERR: That would push the arm into the table or into its own base. Nothing was moved.");
+      return;
+    }
     report(glideMany(targets), "OK: Moved", out);
   }
 }

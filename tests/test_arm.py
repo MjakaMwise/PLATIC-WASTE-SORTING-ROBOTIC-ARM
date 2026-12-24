@@ -4,11 +4,43 @@ They show that the arithmetic and the commands are right. They cannot show how
 a real arm behaves.
 """
 
+import math
+import random
+import re
 import unittest
 
 from tests.simulated_board import ARM, CALIBRATION, REPO, build, run, scratch_file
 
 HOME = [90, 90, 90, 90]
+
+
+def pointing(degrees):
+    return complex(math.cos(math.radians(degrees)), math.sin(math.radians(degrees)))
+
+
+def body(angles, straight_at=90, lengths=(5, 5, 5)):
+    """Where elbow and hand of the real arm are, in cm: (elbow height, (x, y, z)).
+
+    Seen from the side the upper arm points up by "shoulder - 90" degrees. The
+    forearm continues in that direction, bent at the elbow.
+    """
+    base, shoulder, elbow, _ = angles
+    base_height, upper_arm, forearm = lengths
+    bend = elbow - 90 if straight_at == 90 else -elbow
+    elbow_at = base_height * 1j + upper_arm * pointing(shoulder - 90)
+    hand_at = elbow_at + forearm * pointing(shoulder - 90 + bend)
+    turned = hand_at.real * pointing(base - 90)     # 0 = forward, to the left is positive
+    return elbow_at.imag, (turned.real, turned.imag, hand_at.imag)
+
+
+def lowest_on_the_way(step, straight_at, lengths=(5, 5, 5)):
+    """The height of the lowest part of the arm, after every degree of a movement."""
+    heights = []
+    for (time, angles), (next_time, _) in zip(step.moves, step.moves[1:] + [(None, None)]):
+        if time != next_time:       # all servos have taken this step
+            elbow_height, (_, _, z) = body(angles, straight_at, lengths)
+            heights.append(min(elbow_height, z))
+    return min(heights, default=0)
 
 
 class ArmTest(unittest.TestCase):
@@ -21,6 +53,78 @@ class ArmTest(unittest.TestCase):
 
     def assertDone(self, step):
         self.assertRegex(step.usb[-1], "^OK", step.usb)
+
+
+class Positions(ArmTest):
+    def check_all_points(self, straight_at, lengths=(5, 5, 5)):
+        """Asks for points all over the place and compares with what is possible."""
+        base_height, upper_arm, forearm = lengths
+        reach = upper_arm + forearm
+
+        # Every place (distance from the middle, height) that the arm can get to
+        # with whole degrees and without touching the table, in small squares
+        squares = {}
+        for shoulder in range(181):
+            for elbow in range(181):
+                elbow_height, (r, _, z) = body([90, shoulder, elbow, 90], straight_at, lengths)
+                if min(elbow_height, z, r) >= 0:
+                    squares.setdefault((round(r), round(z)), []).append((r, z))
+
+        def possible(x, y, z):
+            r = math.hypot(x, y)
+            return x >= 0 and any(math.dist((r, z), place) < 0.02 for i in (-1, 0, 1) for j in (-1, 0, 1)
+                                  for place in squares.get((round(r) + i, round(z) + j), []))
+
+        targets = [(x, y, z) for x in range(-reach, reach + 1, 2) for y in range(-reach, reach + 1, 2)
+                   for z in range(0, base_height + reach + 1)]
+        random.Random(1).shuffle(targets)
+        steps = run(build(ELBOW_STRAIGHT_AT=straight_at, BASE_HEIGHT=base_height, UPPER_ARM=upper_arm, FOREARM=forearm),
+                    *(f"usb IK,X={x},Y={y},Z={z}" for x, y, z in targets))
+
+        reached = right = 0
+        for target, step in zip(targets, steps[1:]):
+            with self.subTest(target=target, answer=step.usb[-1]):
+                if step.usb[-1].startswith("ERR"):
+                    self.assertRefused(step)
+                    self.assertFalse(possible(*target))
+                    continue
+                self.assertDone(step)
+                _, hand = body(step.angles, straight_at, lengths)
+                self.assertLess(math.dist(hand, target), 0.02 * reach)
+                said = [float(n) for n in re.findall(r"-?\d+\.\d+", step.usb[-1])]
+                self.assertLess(math.dist(said, hand), 0.1)
+                reached += 1
+                right += target[1] < 0
+        self.assertGreater(reached, 150)
+        self.assertGreater(right, 60)
+
+        # On all the ways between them, no part of the arm went into the table
+        self.assertGreater(min(lowest_on_the_way(step, straight_at, lengths) for step in steps[1:]), -0.021 * reach)
+
+    def test_every_point_with_an_elbow_that_is_straight_at_90(self):
+        self.check_all_points(90)
+
+    def test_every_point_with_an_elbow_that_is_straight_at_0(self):
+        self.check_all_points(0)
+
+    def test_every_point_with_other_lengths(self):
+        self.check_all_points(90, (7, 6, 8))
+        self.check_all_points(0, (5, 10, 4))
+
+    def test_home_and_status(self):
+        for straight_at, place in ((90, "X=10.0 Y=0.0 Z=5.0"), (0, "X=5.0 Y=0.0 Z=0.0")):
+            start, moved, status, home, at_home = run(
+                build(ELBOW_STRAIGHT_AT=straight_at),
+                "usb IK,X=0,Y=8,Z=5,G=45", "usb status", "usb home", "usb STATUS")
+            self.assertEqual(start.angles, HOME)
+            self.assertEqual((moved.angles[0], moved.angles[3]), (180, 45))
+            self.assertIn("Position: X=0.0 Y=8.0 Z=5.0 cm", status.usb)
+            self.assertEqual(home.angles, HOME)
+            self.assertIn(f"Position: {place} cm", at_home.usb)
+
+    def test_the_gripper_only_moves_when_asked(self):
+        steps = run(build(), "usb 3,=30", "usb IK,X=8,Y=0,Z=5", "usb IK,X=5,Y=-5,Z=10,G=120")
+        self.assertEqual([step.angles[3] for step in steps[1:]], [30, 30, 120])
 
 
 class Commands(ArmTest):
@@ -51,6 +155,10 @@ class Commands(ArmTest):
             with self.subTest(line=line):
                 self.assertRefused(step)
 
+    def test_other_ways_to_write_a_command(self):
+        steps = run(build(), "usb  ik, x=+8 ,y = -0.0, z=5.0 , g=+45 ", "usb Home", "usb IK,Z=5,Y=0,X=8")
+        self.assertEqual([step.angles for step in steps[1:]], [[90, 127, 16, 45], HOME, [90, 127, 16, 90]])
+
     def test_a_line_that_is_too_long_is_refused_as_a_whole(self):
         steps = run(build(), "usb " + ";" * 199 + "0,=100", "usb " + " " * 5000 + "0,=100", "usb 0,=100")
         self.assertRefused(steps[1])
@@ -64,6 +172,60 @@ class Commands(ArmTest):
         self.assertIn("Enter", steps[3].usb[0])
         self.assertEqual(steps[4].angles, [100, 90, 90, 90])
 
+    def test_nothing_moves_the_arm_into_the_table(self):
+        steps = run(build(), "usb 1,=0", "usb 1,=65", "usb 1,-10", "usb 1,=40;2,=170", "usb IK,X=9,Y=0,Z=-1", "usb HOME")
+        self.assertRefused(steps[1])
+        self.assertDone(steps[2])
+        self.assertRefused(steps[3])
+        self.assertRefused(steps[4])
+        self.assertRefused(steps[5])
+        self.assertEqual(steps[6].angles, HOME)
+
+        # Not even in many small steps
+        for step in run(build(), *["usb 1,-1"] * 60)[1:]:
+            self.assertGreater(body(step.angles)[1][2], -0.25)
+
+    def test_the_hand_goes_behind_the_base_only_above_the_shoulder(self):
+        _, high, *_ = steps = run(build(), "usb 1,=150;2,=170", "usb HOME")
+        self.assertDone(high)
+        self.assertLess(body(high.angles)[1][0], -1)
+        self.assertEqual(steps[2].angles, HOME)
+
+        # Folded together, the upper arm can hang down. Then it must not open to the back.
+        steps = run(build(ELBOW_STRAIGHT_AT=0), "usb 2,=180", "usb 1,=0", "usb 2,=100", *["usb 2,-1"] * 80)
+        self.assertDone(steps[2])
+        self.assertRefused(steps[3])
+        for step in steps[4:]:
+            self.assertGreater(body(step.angles, 0)[1][0], -0.25)
+
+    def test_no_mix_of_commands_moves_the_arm_into_the_table(self):
+        chance = random.Random(1)
+
+        def any_command():
+            shoulder, elbow = chance.randrange(0, 181, 10), chance.randrange(0, 181, 10)
+            x, y, z = (chance.randrange(low, 11) for low in (0, -10, 0))
+            return chance.choice([f"usb 1,={shoulder}", f"usb 2,={elbow}", f"usb 1,={shoulder};2,={elbow}"] * 3 + [
+                f"usb IK,X={x},Y={y},Z={z}", "usb HOME",
+                f"after {chance.randrange(50, 3000)} usb STOP"])
+
+        for straight_at in (90, 0):
+            steps = run(build(ELBOW_STRAIGHT_AT=straight_at), *(any_command() for _ in range(1500)))[1:]
+            self.assertGreater(sum(1 for step in steps if step.moves), 300)
+            for step in steps:
+                self.assertGreater(lowest_on_the_way(step, straight_at), -0.21, step)
+
+    def test_the_reason_fits(self):
+        for straight_at, command, reason in ((90, "IK,X=10,Y=5,Z=8", "7.1 to 10.0 cm"),
+                                             (0, "IK,X=10,Y=5,Z=8", "0.0 to 10.0 cm"),
+                                             (90, "IK,X=3,Y=0,Z=5", "7.1 to 10.0 cm"),
+                                             (90, "IK,X=9,Y=0,Z=-1", "Z=0 is the table"),
+                                             (90, "IK,X=-8,Y=1,Z=5", "Base"),
+                                             (90, "IK,X=8,Y=0,Z=5,G=200", "Gripper"),
+                                             (90, "1,=0", "into the table")):
+            with self.subTest(command=command, straight_at=straight_at):
+                _, step = run(build(ELBOW_STRAIGHT_AT=straight_at), f"usb {command}")
+                self.assertRefused(step)
+                self.assertIn(reason, step.usb[0])
 
 class Movement(ArmTest):
     def test_slow_and_in_steps_of_one_degree(self):
@@ -76,7 +238,7 @@ class Movement(ArmTest):
         self.assertLess(step.time - start.time, 90 * 25)
 
     def test_stop_and_no_other_command_on_the_way(self):
-        for program, command in ((ARM, "0,=180"), (CALIBRATION, "0,=180")):
+        for program, command in ((ARM, "IK,X=0,Y=8,Z=5"), (ARM, "0,=180"), (CALIBRATION, "0,=180")):
             with self.subTest(program=program, command=command):
                 steps = run(build(program), "after 300 usb 3,=0", "after 600 usb STOP", "usb " + command,
                             "wait 1000", "usb 0,=100")
@@ -95,10 +257,14 @@ class Movement(ArmTest):
 
     def test_the_limits_in_the_settings(self):
         runnable = build(SERVO_MIN="{45, 0, 0, 60}", SERVO_MAX="{135, 160, 180, 120}")
-        steps = run(runnable, "usb 0,=44", "usb 0,=45", "usb 3,=121")
+        steps = run(runnable, "usb 0,=44", "usb 0,=45", "usb 3,=121", "usb IK,X=2,Y=8,Z=5", "usb IK,X=8,Y=0,Z=5,G=59",
+                    "usb IK,X=6,Y=6,Z=5,G=60")
         self.assertRefused(steps[1])
         self.assertDone(steps[2])
         self.assertRefused(steps[3])
+        self.assertRefused(steps[4])
+        self.assertRefused(steps[5])
+        self.assertEqual((steps[6].angles[0], steps[6].angles[3]), (135, 60))
 
     def test_a_servo_that_turns_the_wrong_way(self):
         steps = run(build(SERVO_REVERSED="{true, false, true, false}"), "usb IK,X=5,Y=5,Z=10", "usb HOME")
@@ -109,7 +275,8 @@ class Movement(ArmTest):
         self.assertEqual(steps[2].angles, HOME)
 
     def test_settings_that_cannot_work_do_not_compile(self):
-        for settings in ({"SERVO_MIN": "{0, 0, 0, 100}"}, {"SERVO_MAX": "{180, 200, 180, 180}"}):
+        for settings in ({"ELBOW_STRAIGHT_AT": 45}, {"ELBOW_STRAIGHT_AT": 0, "FOREARM": 6},
+                         {"SERVO_MIN": "{0, 0, 0, 100}"}, {"SERVO_MAX": "{180, 140, 180, 180}"}):
             with self.subTest(settings=settings), self.assertRaisesRegex(AssertionError, "static assertion failed"):
                 build(**settings)
 
