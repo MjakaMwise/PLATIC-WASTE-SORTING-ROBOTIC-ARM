@@ -2,6 +2,10 @@
 // Library: ESP32Servo (Library Manager)
 // Board: ESP32 Dev Module
 //
+// Commands come in over the USB cable (Serial Monitor, 115200 baud) or over
+// Bluetooth. Bluetooth needs a PIN first: send "SETPIN,<4 to 8 digits>" over
+// the USB cable once, and "PIN,<your digits>" after every connection.
+//
 // Command formats:
 //   DIRECT CONTROL (original):
 //     "0,+45"   -> servo[0] +45° relative
@@ -21,11 +25,10 @@
 //   X: forward, Y: left, Z: up
 //   All distances in cm
 
-#include <BluetoothSerial.h>
 #include <ESP32Servo.h>
 #include <math.h>
 
-BluetoothSerial SerialBT;
+constexpr const char* BLUETOOTH_NAME = "MjakaMwise";
 
 constexpr int SERVO_MIN_US = 500;
 constexpr int SERVO_MAX_US = 2400;
@@ -39,6 +42,8 @@ constexpr float BASE_HEIGHT = 5.0;   // Height from base to shoulder
 constexpr float UPPER_ARM   = 5.0;   // Shoulder to elbow
 constexpr float FOREARM     = 5.0;   // Elbow to end effector
 
+#include "arm_basics.h" // uses the settings above
+
 struct ServoSlot {
   Servo servo;
   int   pin     = -1;
@@ -47,7 +52,6 @@ struct ServoSlot {
 };
 
 ServoSlot s[NUM_SERVOS];
-String rxLine;
 
 // --- Math Utilities --------------------------------------------------------
 
@@ -85,7 +89,7 @@ void forwardKinematics(float& x, float& y, float& z) {
 // Calculate servo angles needed to reach target position
 // Returns true if solution found, false if unreachable
 bool inverseKinematics(float targetX, float targetY, float targetZ, 
-                       int& baseAngle, int& shoulderAngle, int& elbowAngle) {
+                       int& baseAngle, int& shoulderAngle, int& elbowAngle, Print& out) {
   
   // Step 1: Calculate base angle (rotation around Z-axis)
   float baseRad = atan2(targetY, targetX);
@@ -103,7 +107,7 @@ bool inverseKinematics(float targetX, float targetY, float targetZ,
   float minReach = fabs(UPPER_ARM - FOREARM);
   
   if (distance > maxReach || distance < minReach) {
-    SerialBT.printf("IK: Target unreachable. Distance=%.2fcm (min=%.2f, max=%.2f)\n", 
+    out.printf("IK: Target unreachable. Distance=%.2fcm (min=%.2f, max=%.2f)\n", 
                     distance, minReach, maxReach);
     return false;
   }
@@ -237,7 +241,7 @@ bool parseIKCommand(const String& cmd, float& x, float& y, float& z, int& grippe
   return true;
 }
 
-void handleLine(const String& line) {
+void handleLine(const String& line, Print& out) {
   String cmd = line;
   cmd.trim();
   cmd.toUpperCase();
@@ -246,9 +250,9 @@ void handleLine(const String& line) {
   if (cmd == "HOME") {
     int targets[NUM_SERVOS] = {90, 90, 90, 90};
     glideMany(targets);
-    SerialBT.println("OK: Moved to HOME position");
+    out.println("OK: Moved to HOME position");
     for (int i = 0; i < NUM_SERVOS; ++i) {
-      SerialBT.printf("  Servo %d: %d°\n", i, s[i].angle);
+      out.printf("  Servo %d: %d°\n", i, s[i].angle);
     }
     return;
   }
@@ -257,12 +261,12 @@ void handleLine(const String& line) {
   if (cmd == "STATUS") {
     float x, y, z;
     forwardKinematics(x, y, z);
-    SerialBT.println("=== ARM STATUS ===");
-    SerialBT.printf("Servo 0 (Base):     %d°\n", s[0].angle);
-    SerialBT.printf("Servo 1 (Shoulder): %d°\n", s[1].angle);
-    SerialBT.printf("Servo 2 (Elbow):    %d°\n", s[2].angle);
-    SerialBT.printf("Servo 3 (Gripper):  %d°\n", s[3].angle);
-    SerialBT.printf("Position: X=%.2f Y=%.2f Z=%.2f cm\n", x, y, z);
+    out.println("=== ARM STATUS ===");
+    out.printf("Servo 0 (Base):     %d°\n", s[0].angle);
+    out.printf("Servo 1 (Shoulder): %d°\n", s[1].angle);
+    out.printf("Servo 2 (Elbow):    %d°\n", s[2].angle);
+    out.printf("Servo 3 (Gripper):  %d°\n", s[3].angle);
+    out.printf("Position: X=%.2f Y=%.2f Z=%.2f cm\n", x, y, z);
     return;
   }
   
@@ -273,19 +277,19 @@ void handleLine(const String& line) {
     bool hasGripper;
     
     if (!parseIKCommand(line, x, y, z, gripperAngle, hasGripper)) {
-      SerialBT.println("ERR: IK parse failed. Use: IK,X=10,Y=5,Z=8[,G=45]");
+      out.println("ERR: IK parse failed. Use: IK,X=10,Y=5,Z=8[,G=45]");
       return;
     }
     
     int baseA, shoulderA, elbowA;
-    if (inverseKinematics(x, y, z, baseA, shoulderA, elbowA)) {
+    if (inverseKinematics(x, y, z, baseA, shoulderA, elbowA, out)) {
       int targets[NUM_SERVOS];
       targets[0] = baseA;
       targets[1] = shoulderA;
       targets[2] = elbowA;
       targets[3] = hasGripper ? gripperAngle : s[3].angle;
       
-      SerialBT.printf("IK: Target (%.2f, %.2f, %.2f) -> Base=%d° Shoulder=%d° Elbow=%d°\n",
+      out.printf("IK: Target (%.2f, %.2f, %.2f) -> Base=%d° Shoulder=%d° Elbow=%d°\n",
                       x, y, z, baseA, shoulderA, elbowA);
       
       glideMany(targets);
@@ -293,7 +297,7 @@ void handleLine(const String& line) {
       // Verify with forward kinematics
       float actualX, actualY, actualZ;
       forwardKinematics(actualX, actualY, actualZ);
-      SerialBT.printf("OK: Reached (%.2f, %.2f, %.2f)\n", actualX, actualY, actualZ);
+      out.printf("OK: Reached (%.2f, %.2f, %.2f)\n", actualX, actualY, actualZ);
     }
     return;
   }
@@ -312,7 +316,7 @@ void handleLine(const String& line) {
     if (op.length() > 0) {
       int idx, tgt; bool ok;
       if (!parseOp(op, idx, tgt, ok) || !ok) {
-        SerialBT.printf("ERR: Bad op '%s'. Use index 0..%d or pin.\n", op.c_str(), NUM_SERVOS-1);
+        out.printf("ERR: Bad op '%s'. Use index 0..%d or pin.\n", op.c_str(), NUM_SERVOS-1);
       } else {
         targets[idx] = tgt;
         any = true;
@@ -327,7 +331,7 @@ void handleLine(const String& line) {
   glideMany(targets);
 
   for (int i = 0; i < NUM_SERVOS; ++i) {
-    SerialBT.printf("OK idx=%d angle=%d\n", i, s[i].angle);
+    out.printf("OK idx=%d angle=%d\n", i, s[i].angle);
   }
 }
 
@@ -337,17 +341,15 @@ void setup() {
   Serial.begin(115200);
   delay(150);
 
-  SerialBT.begin("MjakaMwise");
-  Serial.println("Bluetooth started as 'MjakaMwise'");
-  SerialBT.println("=== 3-DOF ARM WITH IK ===");
-  SerialBT.println("Commands:");
-  SerialBT.println("  IK,X=10,Y=5,Z=8[,G=45]  - Inverse kinematics");
-  SerialBT.println("  0,=120 or 1,+45         - Direct servo control");
-  SerialBT.println("  HOME                    - Move to home position");
-  SerialBT.println("  STATUS                  - Show current state");
-  SerialBT.print("Pins: ");
+  Serial.println("=== 3-DOF ARM WITH IK ===");
+  Serial.println("Commands:");
+  Serial.println("  IK,X=8,Y=0,Z=5[,G=45]   - Inverse kinematics");
+  Serial.println("  0,=120 or 1,+45         - Direct servo control");
+  Serial.println("  HOME                    - Move to home position");
+  Serial.println("  STATUS                  - Show current state");
+  Serial.print("Pins: ");
   for (int i = 0; i < NUM_SERVOS; ++i) {
-    SerialBT.printf("%d%s", SERVO_PINS[i], (i == NUM_SERVOS-1 ? "\n" : ", "));
+    Serial.printf("%d%s", SERVO_PINS[i], (i == NUM_SERVOS-1 ? "\n" : ", "));
   }
 
   for (int i = 0; i < NUM_SERVOS; ++i) {
@@ -359,18 +361,11 @@ void setup() {
     s[i].servo.write(s[i].angle);
     delay(150);
   }
-  
-  SerialBT.println("Ready!");
+
+  startBluetooth();
+  Serial.println("Ready!");
 }
 
 void loop() {
-  while (SerialBT.available()) {
-    char c = (char)SerialBT.read();
-    if (c == '\n' || c == '\r') {
-      if (rxLine.length() > 0) { handleLine(rxLine); rxLine = ""; }
-    } else {
-      rxLine += c;
-      if (rxLine.length() > 200) rxLine = "";
-    }
-  }
+  listen();
 }

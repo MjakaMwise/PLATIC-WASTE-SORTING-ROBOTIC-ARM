@@ -2,7 +2,11 @@
 // Library: ESP32Servo (Library Manager)
 // Board: ESP32 Dev Module
 //
-// Command format over Bluetooth (newline-terminated):
+// Commands come in over the USB cable (Serial Monitor, 115200 baud) or over
+// Bluetooth. Bluetooth needs a PIN first: send "SETPIN,<4 to 8 digits>" over
+// the USB cable once, and "PIN,<your digits>" after every connection.
+//
+// Command format (newline-terminated):
 //   By INDEX (0..3):
 //     "0,+45"   -> servo[0] +45° relative
 //     "1,=120"  -> servo[1] to 120° absolute
@@ -17,10 +21,9 @@
 // - SG90 pulse window typical: 500..2400 µs
 // - Change SERVO_PINS[] to match your wiring.
 
-#include <BluetoothSerial.h>
 #include <ESP32Servo.h>
 
-BluetoothSerial SerialBT;
+constexpr const char* BLUETOOTH_NAME = "MjakaMwise";
 
 constexpr int SERVO_MIN_US = 500;   // SG90 typical
 constexpr int SERVO_MAX_US = 2400;  // SG90 typical
@@ -28,6 +31,8 @@ constexpr int NUM_SERVOS   = 4;
 
 // >>>> EDIT THESE PINS TO MATCH YOUR WIRING <<<<
 const int SERVO_PINS[NUM_SERVOS] = {13, 14, 26, 27}; // good PWM-capable GPIOs
+
+#include "arm_basics.h" // uses the settings above
 
 struct ServoSlot {
   Servo servo;
@@ -37,7 +42,6 @@ struct ServoSlot {
 };
 
 ServoSlot s[NUM_SERVOS];
-String rxLine;
 
 // --- Utilities -------------------------------------------------------------
 
@@ -119,7 +123,7 @@ bool parseOp(const String& op, int& idxOut, int& targetAngleOut, bool& ok) {
   return true;
 }
 
-void handleLine(const String& line) {
+void handleLine(const String& line, Print& out) {
   // First pass: parse all ops and build per-servo targets
   int targets[NUM_SERVOS];
   for (int i = 0; i < NUM_SERVOS; ++i) targets[i] = s[i].angle;
@@ -134,7 +138,7 @@ void handleLine(const String& line) {
     if (op.length() > 0) {
       int idx, tgt; bool ok;
       if (!parseOp(op, idx, tgt, ok) || !ok) {
-        SerialBT.printf("ERR: Bad op '%s'. Use index 0..%d or pin in list.\n", op.c_str(), NUM_SERVOS-1);
+        out.printf("ERR: Bad op '%s'. Use index 0..%d or pin in list.\n", op.c_str(), NUM_SERVOS-1);
       } else {
         targets[idx] = tgt;
         any = true;
@@ -151,7 +155,7 @@ void handleLine(const String& line) {
 
   // Report results
   for (int i = 0; i < NUM_SERVOS; ++i) {
-    SerialBT.printf("OK idx=%d pin=%d ch=%d angle=%d\n", i, s[i].pin, s[i].channel, s[i].angle);
+    out.printf("OK idx=%d pin=%d ch=%d angle=%d\n", i, s[i].pin, s[i].channel, s[i].angle);
   }
 }
 
@@ -161,13 +165,10 @@ void setup() {
   Serial.begin(115200);
   delay(150);
 
-  // Bluetooth
-  SerialBT.begin("MjakaMwise");
-  Serial.println("Bluetooth device started as 'MjakaMwise'");
-  SerialBT.println("Ready. Use '<id>,±delta' or '<id>,=abs' ; batch with ';'");
-  SerialBT.print("Pins: ");
+  Serial.println("Use '<id>,±delta' or '<id>,=abs' ; batch with ';'");
+  Serial.print("Pins: ");
   for (int i = 0; i < NUM_SERVOS; ++i) {
-    SerialBT.printf("%d%s", SERVO_PINS[i], (i == NUM_SERVOS-1 ? "\n" : ", "));
+    Serial.printf("%d%s", SERVO_PINS[i], (i == NUM_SERVOS-1 ? "\n" : ", "));
   }
 
   // Attach 4 servos once at boot (prevents channel exhaustion)
@@ -175,24 +176,19 @@ void setup() {
     s[i].pin = SERVO_PINS[i];
     s[i].servo.setPeriodHertz(50); // 50 Hz for SG90
     int ch = s[i].servo.attach(s[i].pin, SERVO_MIN_US, SERVO_MAX_US);
-    if (ch == 0) {
-      SerialBT.printf("ERR: attach failed on pin %d (no free channel)\n", s[i].pin);
+    if (!s[i].servo.attached()) {
+      Serial.printf("ERR: attach failed on pin %d\n", s[i].pin);
     }
     s[i].channel = ch;
     s[i].angle   = 90;
     s[i].servo.write(s[i].angle);
     delay(150);
   }
+
+  startBluetooth();
+  Serial.println("Ready!");
 }
 
 void loop() {
-  while (SerialBT.available()) {
-    char c = (char)SerialBT.read();
-    if (c == '\n' || c == '\r') {
-      if (rxLine.length() > 0) { handleLine(rxLine); rxLine = ""; }
-    } else {
-      rxLine += c;
-      if (rxLine.length() > 200) rxLine = ""; // safety
-    }
-  }
+  listen();
 }
