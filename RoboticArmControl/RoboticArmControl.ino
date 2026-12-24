@@ -77,7 +77,8 @@ static_assert(ELBOW_STRAIGHT_AT == 90 || FOREARM <= BASE_HEIGHT,
 
 // The shoulder angle for turning with the hand high above the table
 constexpr int RAISED_SHOULDER = 150;
-static_assert(RAISED_SHOULDER <= SERVO_MAX[1], "SERVO_MAX of the shoulder must be at least RAISED_SHOULDER.");
+static_assert(RAISED_SHOULDER <= SERVO_MAX[1],
+              "The shoulder cannot go up to RAISED_SHOULDER. Lower it, but keep it so high that the arm passes above your bins.");
 
 // Time for the gripper to take hold or let go before the arm moves on
 constexpr int GRIP_TIME_MS = 400;
@@ -324,6 +325,7 @@ bool readNumber(const String& text, float& value) {
 // X, Y and Z must each be there once. Without G the gripper stays as it is.
 bool parseIKCommand(const String& cmd, float& x, float& y, float& z, int& gripperAngle) {
   bool hasX = false, hasY = false, hasZ = false, hasG = false;
+  if (cmd[2] != ',' && cmd[2] != ' ') return false;
 
   int start = 3; // Skip "IK,"
   while (start <= (int)cmd.length()) {

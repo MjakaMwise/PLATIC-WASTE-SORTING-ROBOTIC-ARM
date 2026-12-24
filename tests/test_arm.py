@@ -147,16 +147,17 @@ class Commands(ArmTest):
                 with self.subTest(program=program, line=line):
                     self.assertRefused(step)
 
-        ik_lines = ["IK", "IK,", "IK,foo", "IK X=8 Y=0 Z=5", "IK,X=8", "IK,X=8,Y=0", "IK,Y=0,Z=5", "IK,X=8,Y=0,Z=",
-                    "IK,X=8,Y=0,Z=5,", "IK,X=8,Y=0,Z=abc", "IK,X=8,Y=0,Z=5x", "IK,X=8,Y=0,Z=5,G=", "IK,X=8,Y=0,Z=5,G=x",
-                    "IK,X=8,X=8,Y=0,Z=5", "IK,X=8,Y=0,Z=5,Q=1", "IK,X=8,Y=0,5", "IK,X=8,Y=0,Z=1e1", "IK,X=8,Y=0,Z=nan",
-                    "IK,X=8,Y=-,Z=5", "IK,X=8,Y=.,Z=5", "IK,X=8,Y=0,Z=5.0.0", "IK,X=8,Y=0,Z=5,G=200", "IK,X=8,Y=0,Z=5,G=-1"]
+        ik_lines = ["IK", "IK,", "IK,foo", "IK X=8 Y=0 Z=5", "IKAX=8,Y=0,Z=5", "IK,X=8", "IK,X=8,Y=0", "IK,Y=0,Z=5",
+                    "IK,X=8,Y=0,Z=", "IK,X=8,Y=0,Z=5,", "IK,X=8,Y=0,Z=abc", "IK,X=8,Y=0,Z=5x", "IK,X=8,Y=0,Z=5,G=",
+                    "IK,X=8,Y=0,Z=5,G=x", "IK,X=8,X=8,Y=0,Z=5", "IK,X=8,Y=0,Z=5,Q=1", "IK,X=8,Y=0,5", "IK,X=8,Y=0,Z=1e1",
+                    "IK,X=8,Y=0,Z=nan", "IK,X=8,Y=-,Z=5", "IK,X=8,Y=.,Z=5", "IK,X=8,Y=0,Z=5.0.0", "IK,X=8,Y=0,Z=5,G=200",
+                    "IK,X=8,Y=0,Z=5,G=-1"]
         for line, step in zip(ik_lines, run(build(), *("usb " + line for line in ik_lines))[1:]):
             with self.subTest(line=line):
                 self.assertRefused(step)
 
     def test_other_ways_to_write_a_command(self):
-        steps = run(build(), "usb  ik, x=+8 ,y = -0.0, z=5.0 , g=+45 ", "usb Home", "usb IK,Z=5,Y=0,X=8")
+        steps = run(build(), "usb  ik, x=+8 ,y = -0.0, z=5.0 , g=+45 ", "usb Home", "usb IK Z=5,Y=0,X=8")
         self.assertEqual([step.angles for step in steps[1:]], [[90, 127, 16, 45], HOME, [90, 127, 16, 90]])
 
     def test_a_line_that_is_too_long_is_refused_as_a_whole(self):

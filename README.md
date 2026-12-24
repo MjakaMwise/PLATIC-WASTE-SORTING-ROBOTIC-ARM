@@ -34,7 +34,7 @@ For other pins, change `SERVO_PINS` at the top of both programs. The code does n
 
 ## 3. First start
 
-**Keep your hands away when the board gets power or restarts.** All servos then jump to 90° at once. After that, the arm only moves slowly.
+**Keep your hands away when the board gets power or restarts.** All servos then jump to 90° at once. After that, the arm only moves slowly. Many boards also restart when a program opens the serial port.
 
 If the arm is new, use the program in `Servo_BLE_Serial_Callibration_Code_ESP32DevModule` first. It only moves single servos, so you can find out how far each one can go before something touches. Write these limits into `SERVO_MIN` and `SERVO_MAX` at the top of `RoboticArmControl.ino`.
 
@@ -125,7 +125,7 @@ If pip says that Python is "externally managed", first run `python3 -m venv venv
 1. Put white paper under the pick place. Point the camera so that the pick place is in the middle of the picture.
 2. `learn` shows a small box. Fill it with a thing for that bin and press the space bar. The colours are stored in `colours.ini`, and you can also change the numbers there.
 3. `look` shows what the program would do, without the arm. Try it with your things first.
-4. `run` sends `SORT,1` or `SORT,2` to the arm. Close the Serial Monitor first, and use the port of your board. Q in the window, or Ctrl+C, ends the program and stops the arm.
+4. `run` sends `SORT,1` or `SORT,2` to the arm. Before you start it, send `HOME` and close the Serial Monitor. Use the port of your board. Q in the window, or Ctrl+C, ends the program and stops the arm.
 
 The pick place must be empty at the start and after every thing. So the arm never grabs at the same thing again and again. Learn the colours again when the light changes. For another camera, write `--camera 1` before the command: `python sort_by_colour.py --camera 1 look`.
 
