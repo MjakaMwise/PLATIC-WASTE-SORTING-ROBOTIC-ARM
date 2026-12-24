@@ -249,8 +249,10 @@ int placeNamed(const String& name) {
 }
 
 // PICK, BIN1 and BIN2 are about the arm, OPEN and CLOSED only about the gripper
+bool isGrip(int place) { return place == GRIP_OPEN || place == GRIP_CLOSED; }
+
 void usePlace(int place, int targets[NUM_SERVOS]) {
-  if (place == GRIP_OPEN || place == GRIP_CLOSED) targets[3] = places[place][3];
+  if (isGrip(place)) targets[3] = places[place][3];
   else for (int i = 0; i < 3; ++i) targets[i] = places[place][i];
 }
 
@@ -280,7 +282,7 @@ void goTo(int place, Print& out) {
   if (!allTaught({place}, out)) return;
   usePlace(place, targets);
   if (refuseOutsideLimits(targets, out)) return;
-  report(travelTo(targets), "OK: Moved", out);
+  report(isGrip(place) ? glideMany(targets) : travelTo(targets), "OK: Moved", out);
 }
 
 // Picks something up and puts it into a bin. The arm cannot feel whether it

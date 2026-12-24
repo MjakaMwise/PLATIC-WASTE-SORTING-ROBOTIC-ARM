@@ -137,6 +137,11 @@ class Commands(ArmTest):
         for step in steps[1:]:
             self.assertDone(step)
 
+    def test_0_to_3_are_the_servos_whatever_the_pins_are(self):
+        steps = run(build(SERVO_PINS="{13, 2, 26, 27}"), "usb 2,=45", "usb 1,=100", "usb 26,=60", "usb 13,=80")
+        self.assertEqual([step.angles for step in steps[1:]],
+                         [[90, 90, 45, 90], [90, 100, 45, 90], [90, 100, 60, 90], [80, 100, 60, 90]])
+
     def test_what_cannot_be_read_moves_nothing(self):
         servo_lines = ["foo", "0", "0,", "0,=", "0,+", "0,45", "0,=abc", "0,=12x", "0,=4 5", "0,=1.5", "0,==5",
                        "0,=99999999999", ",=45", "4,=45", "99,=45", "-1,=45", "x,=45", "0.=45", ";", ";;",
@@ -362,8 +367,10 @@ class Sorting(ArmTest):
         for step, name in zip(steps[2:5], ("PICK", "BIN1", "BIN2")):
             self.assertDone(step)
             self.assertEqual(step.angles, places[name] + [100])
-        self.assertEqual(steps[5].angles, places["BIN2"] + [130])
-        self.assertEqual(steps[6].angles, places["BIN2"] + [70])
+        for step, gripper in zip(steps[5:], (130, 70)):     # only the gripper moves
+            self.assertDone(step)
+            self.assertEqual(step.angles[3], gripper)
+            self.assertEqual({tuple(angles[:3]) for _, angles in step.moves}, {tuple(places["BIN2"])})
 
     def test_status_names_what_is_taught(self):
         steps = self.play("usb TEACH,PICK", "usb TEACH,OPEN", "usb STATUS")

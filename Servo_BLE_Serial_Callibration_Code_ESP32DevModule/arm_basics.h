@@ -121,7 +121,7 @@ void report(bool finished, const char* done, Print& out) {
 
 // --- Commands for single servos --------------------------------------------
 // "<id>,<+/-steps>" or "<id>,=<angle>", several of them with ';' in between.
-// <id> is a servo index (0..3) or its pin (e.g. 13).
+// <id> is a servo index (0..3) or its pin (e.g. 13). 0 to 3 always mean the index.
 
 // Reads a whole number such as 45, +45 or -45, and says no to anything else
 bool readWhole(const String& text, int& value) {
@@ -142,9 +142,7 @@ int indexFromPin(int pin) {
 int parseTargetId(const String& id) {
   int v;
   if (!readWhole(id, v)) return -1;
-  int pinIdx = indexFromPin(v);
-  if (pinIdx >= 0) return pinIdx;
-  return (v >= 0 && v < NUM_SERVOS) ? v : -1;
+  return (v >= 0 && v < NUM_SERVOS) ? v : indexFromPin(v);
 }
 
 bool parseOp(const String& op, int& idx, int& target) {
