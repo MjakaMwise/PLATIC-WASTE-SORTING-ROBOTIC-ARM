@@ -3,30 +3,35 @@
 // Board: ESP32 Dev Module
 //
 // Commands come in over the USB cable (Serial Monitor, 115200 baud) or over
-// Bluetooth. Bluetooth needs a PIN first: send "SETPIN,<4 to 8 digits>" over
-// the USB cable once, and "PIN,<your digits>" after every connection.
+// Bluetooth. Bluetooth needs a PIN first, see the README.
 //
 // Command formats:
-//   DIRECT CONTROL (original):
+//   DIRECT CONTROL:
 //     "0,+45"   -> servo[0] +45° relative
 //     "1,=120"  -> servo[1] to 120° absolute
-//     "0,=150;1,-20;2,+30" -> batch operations
+//     "0,=150;1,+20;2,-30" -> batch operations
 //
-//   INVERSE KINEMATICS (new):
-//     "IK,X=10,Y=5,Z=8"     -> Move end effector to (10,5,8) in cm
-//     "IK,X=10,Y=5,Z=8,G=45" -> Same + set gripper to 45°
+//   INVERSE KINEMATICS:
+//     "IK,X=8,Y=0,Z=5"      -> Move end effector to (8,0,5) in cm
+//     "IK,X=8,Y=0,Z=5,G=45" -> Same + set gripper to 45°
 //
 //   UTILITIES:
 //     "HOME"    -> Move to home position (all 90°)
 //     "STATUS"  -> Print current angles and position
+//     "STOP"    -> Stop at once, also in the middle of a movement
+//     "HELP"    -> Print the commands
+//
+// A command that cannot be read or reached is refused with a reason, and then
+// nothing moves.
 //
 // Coordinate system:
 //   Origin at base center
 //   X: forward, Y: left, Z: up
 //   All distances in cm
 
-#include <ESP32Servo.h>
 #include <math.h>
+
+// --- Settings --------------------------------------------------------------
 
 constexpr const char* BLUETOOTH_NAME = "MjakaMwise";
 
@@ -42,16 +47,16 @@ constexpr float BASE_HEIGHT = 5.0;   // Height from base to shoulder
 constexpr float UPPER_ARM   = 5.0;   // Shoulder to elbow
 constexpr float FOREARM     = 5.0;   // Elbow to end effector
 
+// How far each servo may go, in degrees. Narrow this down if your arm hits
+// itself or something else. A servo that turns the wrong way gets "true".
+constexpr int  SERVO_MIN[NUM_SERVOS]      = {0, 0, 0, 0};
+constexpr int  SERVO_MAX[NUM_SERVOS]      = {180, 180, 180, 180};
+constexpr bool SERVO_REVERSED[NUM_SERVOS] = {false, false, false, false};
+
+// Speed: the time for one degree. A larger number is slower.
+constexpr int STEP_DELAY_MS = 20;
+
 #include "arm_basics.h" // uses the settings above
-
-struct ServoSlot {
-  Servo servo;
-  int   pin     = -1;
-  int   angle   = 90;
-  int   channel = -1;
-};
-
-ServoSlot s[NUM_SERVOS];
 
 // --- Math Utilities --------------------------------------------------------
 
@@ -107,8 +112,8 @@ bool inverseKinematics(float targetX, float targetY, float targetZ,
   float minReach = fabs(UPPER_ARM - FOREARM);
   
   if (distance > maxReach || distance < minReach) {
-    out.printf("IK: Target unreachable. Distance=%.2fcm (min=%.2f, max=%.2f)\n", 
-                    distance, minReach, maxReach);
+    out.printf("ERR: Out of reach. That point is %.1f cm from the shoulder, the arm reaches %.1f to %.1f cm. Nothing was moved.\n",
+               distance, minReach, maxReach);
     return false;
   }
   
@@ -136,202 +141,98 @@ bool inverseKinematics(float targetX, float targetY, float targetZ,
   return true;
 }
 
-// --- Servo Control ---------------------------------------------------------
-
-int indexFromPin(int pin) {
-  for (int i = 0; i < NUM_SERVOS; ++i) if (SERVO_PINS[i] == pin) return i;
-  return -1;
-}
-
-int parseTargetId(const String& id) {
-  String t = id; t.trim();
-  bool isNum = true;
-  for (size_t i = 0; i < t.length(); ++i) 
-    if (!isDigit(t[i]) && !(i == 0 && t[i] == '-')) { isNum = false; break; }
-  
-  if (isNum) {
-    long v = t.toInt();
-    int pinIdx = indexFromPin((int)v);
-    if (pinIdx >= 0) return pinIdx;
-    if (v >= 0 && v < NUM_SERVOS) return (int)v;
-  }
-  return -1;
-}
-
-void glideMany(const int targets[NUM_SERVOS], int stepDelayMs = 5) {
-  bool anyMoving = true;
-  while (anyMoving) {
-    anyMoving = false;
-    for (int i = 0; i < NUM_SERVOS; ++i) {
-      int cur = s[i].angle;
-      int tgt = targets[i];
-      if (cur == tgt) continue;
-      anyMoving = true;
-      int step = (tgt > cur) ? 1 : -1;
-      cur += step;
-      s[i].angle = cur;
-      s[i].servo.write(cur);
-    }
-    if (anyMoving) delay(stepDelayMs);
-  }
-}
-
 // --- Command Parsing -------------------------------------------------------
 
-bool parseOp(const String& op, int& idxOut, int& targetAngleOut, bool& ok) {
-  ok = false;
-  int comma = op.indexOf(',');
-  if (comma < 0) return false;
-
-  String idStr = op.substring(0, comma); idStr.trim();
-  String valStr = op.substring(comma + 1); valStr.trim();
-
-  int idx = parseTargetId(idStr);
-  if (idx < 0) return false;
-
-  int target = s[idx].angle;
-  if (valStr.length() == 0) return false;
-
-  if (valStr[0] == '=') {
-    long absA = valStr.substring(1).toInt();
-    target = clampAngle(absA);
-  } else {
-    long delta = valStr.toInt();
-    target = clampAngle((long)s[idx].angle + delta);
+// Reads a number such as 8, -2.5 or +0.5, and says no to anything else
+bool readNumber(const String& text, float& value) {
+  int digits = 0, dots = 0;
+  for (unsigned int i = 0; i < text.length(); ++i) {
+    if (isDigit(text[i])) ++digits;
+    else if (text[i] == '.') ++dots;
+    else if (i > 0 || (text[i] != '-' && text[i] != '+')) return false;
   }
-
-  idxOut = idx;
-  targetAngleOut = target;
-  ok = true;
+  if (digits == 0 || digits > 6 || dots > 1) return false;
+  value = text.toFloat();
   return true;
 }
 
-// Parse IK command: "IK,X=10,Y=5,Z=8" or "IK,X=10,Y=5,Z=8,G=45"
-bool parseIKCommand(const String& cmd, float& x, float& y, float& z, int& gripperAngle, bool& hasGripper) {
-  x = y = z = 0;
-  gripperAngle = -1;
-  hasGripper = false;
-  
+// Parse IK command: "IK,X=8,Y=0,Z=5" or "IK,X=8,Y=0,Z=5,G=45"
+// X, Y and Z must each be there once. Without G the gripper stays as it is.
+bool parseIKCommand(const String& cmd, float& x, float& y, float& z, int& gripperAngle) {
+  bool hasX = false, hasY = false, hasZ = false, hasG = false;
+
   int start = 3; // Skip "IK,"
-  while (start < (int)cmd.length()) {
+  while (start <= (int)cmd.length()) {
     int comma = cmd.indexOf(',', start);
     String pair = (comma < 0) ? cmd.substring(start) : cmd.substring(start, comma);
-    pair.trim();
-    
+
     int eq = pair.indexOf('=');
-    if (eq > 0) {
-      String key = pair.substring(0, eq);
-      String val = pair.substring(eq + 1);
-      key.trim(); key.toUpperCase();
-      val.trim();
-      
-      if (key == "X") x = val.toFloat();
-      else if (key == "Y") y = val.toFloat();
-      else if (key == "Z") z = val.toFloat();
-      else if (key == "G") {
-        gripperAngle = clampAngle(val.toInt());
-        hasGripper = true;
-      }
-    }
-    
+    if (eq < 0) return false;
+    String key = pair.substring(0, eq);  key.trim();
+    String val = pair.substring(eq + 1); val.trim();
+
+    bool ok = false;
+    if (key == "X" && !hasX) ok = hasX = readNumber(val, x);
+    else if (key == "Y" && !hasY) ok = hasY = readNumber(val, y);
+    else if (key == "Z" && !hasZ) ok = hasZ = readNumber(val, z);
+    else if (key == "G" && !hasG) ok = hasG = readWhole(val, gripperAngle);
+    if (!ok) return false;
+
     if (comma < 0) break;
     start = comma + 1;
   }
-  
-  return true;
+
+  return hasX && hasY && hasZ;
 }
 
-void handleLine(const String& line, Print& out) {
-  String cmd = line;
-  cmd.trim();
-  cmd.toUpperCase();
-  
-  // HOME command
-  if (cmd == "HOME") {
-    int targets[NUM_SERVOS] = {90, 90, 90, 90};
-    glideMany(targets);
-    out.println("OK: Moved to HOME position");
-    for (int i = 0; i < NUM_SERVOS; ++i) {
-      out.printf("  Servo %d: %d°\n", i, s[i].angle);
-    }
-    return;
-  }
-  
-  // STATUS command
-  if (cmd == "STATUS") {
+void showHelp(Print& out) {
+  out.println("Commands:");
+  out.println("  IK,X=8,Y=0,Z=5[,G=45]  - Move the hand to a point in cm [and the gripper to 45°]");
+  out.println("  0,=120 or 1,+45        - Move one servo to an angle or by a step");
+  out.println("  HOME                   - Move to home position");
+  out.println("  STATUS                 - Show current state");
+  out.println("  STOP                   - Stop at once, also in the middle of a movement");
+  out.println("  SETPIN,<4 to 8 digits> - Set the PIN for Bluetooth (USB cable only)");
+  out.println("OK");
+}
+
+void showStatus(Print& out) {
+  float x, y, z;
+  forwardKinematics(x, y, z);
+  out.println("=== ARM STATUS ===");
+  out.printf("Position: X=%.2f Y=%.2f Z=%.2f cm\n", x, y, z);
+  report(true, "OK", out);
+}
+
+void handleLine(const String& cmd, Print& out) {
+  int targets[NUM_SERVOS];
+  currentAngles(targets);
+
+  if (cmd == "HELP") {
+    showHelp(out);
+  } else if (cmd == "STATUS") {
+    showStatus(out);
+  } else if (cmd == "HOME") {
+    report(glideMany(HOME_ANGLES), "OK: Moved to HOME position", out);
+  } else if (cmd.startsWith("IK")) {
     float x, y, z;
-    forwardKinematics(x, y, z);
-    out.println("=== ARM STATUS ===");
-    out.printf("Servo 0 (Base):     %d°\n", s[0].angle);
-    out.printf("Servo 1 (Shoulder): %d°\n", s[1].angle);
-    out.printf("Servo 2 (Elbow):    %d°\n", s[2].angle);
-    out.printf("Servo 3 (Gripper):  %d°\n", s[3].angle);
-    out.printf("Position: X=%.2f Y=%.2f Z=%.2f cm\n", x, y, z);
-    return;
-  }
-  
-  // IK command
-  if (cmd.startsWith("IK,")) {
-    float x, y, z;
-    int gripperAngle;
-    bool hasGripper;
-    
-    if (!parseIKCommand(line, x, y, z, gripperAngle, hasGripper)) {
-      out.println("ERR: IK parse failed. Use: IK,X=10,Y=5,Z=8[,G=45]");
+    if (!parseIKCommand(cmd, x, y, z, targets[3])) {
+      out.println("ERR: Cannot read that. Use: IK,X=8,Y=0,Z=5[,G=45]. Nothing was moved.");
       return;
     }
-    
-    int baseA, shoulderA, elbowA;
-    if (inverseKinematics(x, y, z, baseA, shoulderA, elbowA, out)) {
-      int targets[NUM_SERVOS];
-      targets[0] = baseA;
-      targets[1] = shoulderA;
-      targets[2] = elbowA;
-      targets[3] = hasGripper ? gripperAngle : s[3].angle;
-      
-      out.printf("IK: Target (%.2f, %.2f, %.2f) -> Base=%d° Shoulder=%d° Elbow=%d°\n",
-                      x, y, z, baseA, shoulderA, elbowA);
-      
-      glideMany(targets);
-      
-      // Verify with forward kinematics
-      float actualX, actualY, actualZ;
-      forwardKinematics(actualX, actualY, actualZ);
-      out.printf("OK: Reached (%.2f, %.2f, %.2f)\n", actualX, actualY, actualZ);
+    if (!inverseKinematics(x, y, z, targets[0], targets[1], targets[2], out)) return;
+    if (refuseOutsideLimits(targets, out)) return;
+    out.printf("IK: Target (%.2f, %.2f, %.2f) -> Base=%d° Shoulder=%d° Elbow=%d°\n",
+               x, y, z, targets[0], targets[1], targets[2]);
+    if (!glideMany(targets)) {
+      out.println("ERR: Stopped on the way.");
+      return;
     }
-    return;
-  }
-  
-  // Direct servo control (original functionality)
-  int targets[NUM_SERVOS];
-  for (int i = 0; i < NUM_SERVOS; ++i) targets[i] = s[i].angle;
-
-  int start = 0;
-  bool any = false;
-
-  while (start < (int)line.length()) {
-    int sep = line.indexOf(';', start);
-    String op = (sep < 0) ? line.substring(start) : line.substring(start, sep);
-    op.trim();
-    if (op.length() > 0) {
-      int idx, tgt; bool ok;
-      if (!parseOp(op, idx, tgt, ok) || !ok) {
-        out.printf("ERR: Bad op '%s'. Use index 0..%d or pin.\n", op.c_str(), NUM_SERVOS-1);
-      } else {
-        targets[idx] = tgt;
-        any = true;
-      }
-    }
-    if (sep < 0) break;
-    start = sep + 1;
-  }
-
-  if (!any) return;
-
-  glideMany(targets);
-
-  for (int i = 0; i < NUM_SERVOS; ++i) {
-    out.printf("OK idx=%d angle=%d\n", i, s[i].angle);
+    // Verify with forward kinematics
+    forwardKinematics(x, y, z);
+    out.printf("OK: Reached (%.2f, %.2f, %.2f)\n", x, y, z);
+  } else if (parseServoCommand(cmd, targets, out)) {
+    report(glideMany(targets), "OK: Moved", out);
   }
 }
 
@@ -340,30 +241,11 @@ void handleLine(const String& line, Print& out) {
 void setup() {
   Serial.begin(115200);
   delay(150);
-
   Serial.println("=== 3-DOF ARM WITH IK ===");
-  Serial.println("Commands:");
-  Serial.println("  IK,X=8,Y=0,Z=5[,G=45]   - Inverse kinematics");
-  Serial.println("  0,=120 or 1,+45         - Direct servo control");
-  Serial.println("  HOME                    - Move to home position");
-  Serial.println("  STATUS                  - Show current state");
-  Serial.print("Pins: ");
-  for (int i = 0; i < NUM_SERVOS; ++i) {
-    Serial.printf("%d%s", SERVO_PINS[i], (i == NUM_SERVOS-1 ? "\n" : ", "));
-  }
 
-  for (int i = 0; i < NUM_SERVOS; ++i) {
-    s[i].pin = SERVO_PINS[i];
-    s[i].servo.setPeriodHertz(50);
-    int ch = s[i].servo.attach(s[i].pin, SERVO_MIN_US, SERVO_MAX_US);
-    s[i].channel = ch;
-    s[i].angle   = 90;
-    s[i].servo.write(s[i].angle);
-    delay(150);
-  }
-
+  startServos();
   startBluetooth();
-  Serial.println("Ready!");
+  Serial.println("Ready! Send HELP to see the commands.");
 }
 
 void loop() {
