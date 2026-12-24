@@ -186,6 +186,11 @@ class Sorts(Quiet):
         self.until_the_end((100, picture(BLUE)), (5, EMPTY), (50, picture(BLUE)))
         self.assertSent()
 
+    def test_what_it_sees_during_a_movement_does_not_count(self):
+        # The arm needs 20 pictures. It is done when the red thing is there already.
+        self.until_the_end((15, EMPTY), (12, picture(BLUE)), (15, EMPTY), (60, picture(RED)))
+        self.assertSent("SORT,1")
+
     def test_a_short_look_is_not_enough(self):
         self.until_the_end((15, EMPTY), *[(9, picture(BLUE)), (3, EMPTY)] * 5, *[(9, picture(BLUE)), (9, picture(RED))] * 5)
         self.assertSent()
@@ -338,10 +343,11 @@ class WithTheSimulatedArm(Quiet):
         rest = program.communicate(timeout=30)[0]
         self.assertEqual((program.returncode, rest), (0, "The arm was told to stop.\n"))
 
-        time.sleep(0.5)
-        moves = self.moves()
-        time.sleep(1)
-        self.assertEqual(self.moves(), moves)
+        # Without STOP it would go on until it is back at HOME
+        before, moves = [], self.moves()
+        while moves != before:
+            time.sleep(1)
+            before, moves = moves, self.moves()
         self.assertNotEqual(moves[-1], [90, 90, 90, 90])
 
 
