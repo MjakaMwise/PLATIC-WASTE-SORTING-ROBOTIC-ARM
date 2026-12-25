@@ -60,20 +60,37 @@ static inline int clampAngle(long a) {
   return (int)a;
 }
 
+// --- What the servo angles mean --------------------------------------------
+// forwardKinematics() and inverseKinematics() must agree on this, so that the
+// position the firmware reports is the one the arm was sent to:
+//   Base      0° points along +X, 90° along +Y
+//   Shoulder  90° holds the upper arm level, 180° points it straight up
+//   Elbow     0° keeps the forearm in line with the upper arm; a larger angle
+//             folds the forearm down from that line by that many degrees
+// inverseKinematics() is what moves the arm, so these are its meanings.
+//
+// Arithmetic cannot show whether they match a real arm. To check, send HOME
+// (all 90°) and look:
+//   - upper arm level and forearm hanging straight down: they are right
+//   - whole arm in one level line: the elbow servo reads the other way, and
+//     both functions need the elbow as (angle - 90°), bending up
+//   - anything else: neither function matches the arm yet
+
 // --- Forward Kinematics ----------------------------------------------------
 // Calculate end effector position from current servo angles
 void forwardKinematics(float& x, float& y, float& z) {
   float baseAngle = degToRad(s[0].angle);      // Base rotation
-  float shoulderAngle = degToRad(s[1].angle);  // Shoulder pitch
-  float elbowAngle = degToRad(s[2].angle);     // Elbow pitch
+  float shoulderAngle = degToRad(s[1].angle);  // Shoulder pitch (90° = level)
+  float elbowAngle = degToRad(s[2].angle);     // Elbow bend (0° = straight)
   
   // Calculate in 2D plane first (ignoring base rotation)
   float shoulderZ = BASE_HEIGHT;
   float elbowZ = shoulderZ + UPPER_ARM * sin(shoulderAngle - PI/2);
   float elbowR = UPPER_ARM * cos(shoulderAngle - PI/2);
   
-  float endZ = elbowZ + FOREARM * sin(shoulderAngle + elbowAngle - PI);
-  float endR = elbowR + FOREARM * cos(shoulderAngle + elbowAngle - PI);
+  // The forearm's angle above level is the upper arm's, less the bend at the elbow
+  float endZ = elbowZ + FOREARM * sin(shoulderAngle - PI/2 - elbowAngle);
+  float endR = elbowR + FOREARM * cos(shoulderAngle - PI/2 - elbowAngle);
   
   // Apply base rotation to get 3D coordinates
   x = endR * cos(baseAngle);
@@ -115,7 +132,8 @@ bool inverseKinematics(float targetX, float targetY, float targetZ,
   cosElbow = constrain(cosElbow, -1.0, 1.0);
   
   float elbowRad = acos(cosElbow);
-  // For "elbow down" configuration (more natural), use PI - elbowRad
+  // acos() gave the angle inside the elbow (PI = arm straight). The servo is
+  // sent the bend away from straight instead: 0 = straight, larger = folded.
   elbowRad = PI - elbowRad;
   
   // Step 4: Calculate shoulder angle
@@ -123,9 +141,11 @@ bool inverseKinematics(float targetX, float targetY, float targetZ,
   float beta = acos((UPPER_ARM * UPPER_ARM + distance * distance - FOREARM * FOREARM) 
                     / (2.0 * UPPER_ARM * distance));
   
+  // Upper arm above the line to the target, so the elbow is on top ("elbow up")
+  // and the forearm folds down from it
   float shoulderRad = alpha + beta;
   
-  // Convert to servo angles (90° = horizontal)
+  // Convert to servo angles (shoulder: 90° = horizontal, elbow: the bend itself)
   shoulderAngle = clampAngle((long)radToDeg(shoulderRad + PI/2));
   elbowAngle = clampAngle((long)radToDeg(elbowRad));
   
