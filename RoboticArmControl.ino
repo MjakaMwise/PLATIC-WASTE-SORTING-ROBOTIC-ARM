@@ -9,8 +9,10 @@
 //     "0,=150;1,-20;2,+30" -> batch operations
 //
 //   INVERSE KINEMATICS (new):
-//     "IK,X=10,Y=5,Z=8"     -> Move end effector to (10,5,8) in cm
-//     "IK,X=10,Y=5,Z=8,G=45" -> Same + set gripper to 45°
+//     "IK,X=6,Y=3,Z=8"      -> Move end effector to (6,3,8) in cm
+//     "IK,X=6,Y=3,Z=8,G=45" -> Same + set gripper to 45°
+//     The point must be within UPPER_ARM + FOREARM of the shoulder, or the
+//     command is refused. (6,3,8) is in reach with the default lengths below.
 //
 //   UTILITIES:
 //     "HOME"    -> Move to home position (all 90°)
@@ -35,6 +37,9 @@ constexpr int NUM_SERVOS   = 4;
 const int SERVO_PINS[NUM_SERVOS] = {13, 14, 26, 27}; // Base, Shoulder, Elbow, Gripper
 
 // Arm dimensions (in cm)
+// >>>> MEASURE YOUR ARM AND EDIT THESE LENGTHS TO MATCH <<<<
+// The example commands in this file and in README.md are in reach with 5.0 for
+// each. With other lengths, check an example before you rely on it.
 constexpr float BASE_HEIGHT = 5.0;   // Height from base to shoulder
 constexpr float UPPER_ARM   = 5.0;   // Shoulder to elbow
 constexpr float FOREARM     = 5.0;   // Elbow to end effector
@@ -222,7 +227,7 @@ bool parseOp(const String& op, int& idxOut, int& targetAngleOut, bool& ok) {
   return true;
 }
 
-// Parse IK command: "IK,X=10,Y=5,Z=8" or "IK,X=10,Y=5,Z=8,G=45"
+// Parse IK command: "IK,X=6,Y=3,Z=8" or "IK,X=6,Y=3,Z=8,G=45"
 bool parseIKCommand(const String& cmd, float& x, float& y, float& z, int& gripperAngle, bool& hasGripper) {
   x = y = z = 0;
   gripperAngle = -1;
@@ -293,7 +298,7 @@ void handleLine(const String& line) {
     bool hasGripper;
     
     if (!parseIKCommand(line, x, y, z, gripperAngle, hasGripper)) {
-      SerialBT.println("ERR: IK parse failed. Use: IK,X=10,Y=5,Z=8[,G=45]");
+      SerialBT.println("ERR: IK parse failed. Use: IK,X=6,Y=3,Z=8[,G=45]");
       return;
     }
     
@@ -361,7 +366,7 @@ void setup() {
   Serial.println("Bluetooth started as 'MjakaMwise'");
   SerialBT.println("=== 3-DOF ARM WITH IK ===");
   SerialBT.println("Commands:");
-  SerialBT.println("  IK,X=10,Y=5,Z=8[,G=45]  - Inverse kinematics");
+  SerialBT.println("  IK,X=6,Y=3,Z=8[,G=45]   - Inverse kinematics");
   SerialBT.println("  0,=120 or 1,+45         - Direct servo control");
   SerialBT.println("  HOME                    - Move to home position");
   SerialBT.println("  STATUS                  - Show current state");

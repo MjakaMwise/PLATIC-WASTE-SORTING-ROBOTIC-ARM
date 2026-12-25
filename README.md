@@ -43,13 +43,13 @@ This project showcases a **robotic arm** capable of **detecting, picking, and so
 ⚡ *This project is a step toward merging robotics with sustainability, showing how technology can make recycling smarter and more efficient.*
 
 
-IK,X=10,Y=5,Z=8
+IK,X=6,Y=3,Z=8
 ```
-This moves the end effector to position (10cm, 5cm, 8cm) and automatically calculates the servo angles.
+This moves the end effector to position (6cm, 3cm, 8cm) and automatically calculates the servo angles.
 
 **Move with gripper control:**
 ```
-IK,X=10,Y=5,Z=8,G=45
+IK,X=6,Y=3,Z=8,G=45
 
 Same as above, but also sets the gripper to 45°.
 
