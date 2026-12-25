@@ -158,6 +158,21 @@ class Colours(Quiet):
                 file.write_text(good.replace(old, new, 1))
                 sort_by_colour.load_colours(file)
 
+    def test_a_file_that_was_saved_by_another_editor(self):
+        file = scratch_file("colours.ini")
+        sort_by_colour.save_colours(file, COLOURS)
+        file.write_text(file.read_text(encoding="utf-8"), encoding="utf-8-sig")
+        self.assertEqual(sort_by_colour.load_colours(file), COLOURS)
+
+
+class Window(unittest.TestCase):
+    def test_q_ends_it_also_as_a_capital_letter(self):
+        for pressed, visible, key in (("q", 1, "q"), ("Q", 1, "q"), (" ", 1, " "), ("x", 0, "q")):
+            with self.subTest(pressed=pressed), mock.patch.multiple(
+                    sort_by_colour.cv2, imshow=mock.DEFAULT, waitKey=mock.Mock(return_value=ord(pressed)),
+                    getWindowProperty=mock.Mock(return_value=visible)):
+                self.assertEqual(sort_by_colour.show(EMPTY, 0.3, ""), key)
+
 
 class Sorts(Quiet):
     DONE = "OK: SORT finished"
