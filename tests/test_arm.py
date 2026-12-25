@@ -301,6 +301,13 @@ class Movement(ArmTest):
         self.assertEqual(steps[1].usb, normal[1].usb)
         self.assertEqual(steps[2].angles, HOME)
 
+    def test_limits_of_a_reversed_servo_are_turned_around(self):
+        # As the README says. The servo itself must still not go below 40.
+        steps = run(build(SERVO_REVERSED="{false, false, true, false}", SERVO_MAX="{180, 180, 140, 180}"),
+                    "usb 2,=140", "usb 2,=141")
+        self.assertEqual(steps[1].angles[2], 40)
+        self.assertRefused(steps[2])
+
     def test_settings_that_cannot_work_do_not_compile(self):
         for settings in ({"ELBOW_STRAIGHT_AT": 45}, {"ELBOW_STRAIGHT_AT": 0, "FOREARM": 6},
                          {"SERVO_MIN": "{0, 0, 0, 100}"}, {"SERVO_MAX": "{180, 140, 180, 180}"}):

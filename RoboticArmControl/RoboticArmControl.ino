@@ -61,7 +61,9 @@ constexpr float UPPER_ARM   = 5.0;   // Shoulder to elbow
 constexpr float FOREARM     = 5.0;   // Elbow to end effector
 
 // How far each servo may go, in degrees. Narrow this down if your arm hits
-// itself or something else. A servo that turns the wrong way gets "true".
+// itself or something else. A servo that turns the wrong way gets "true". Its
+// angles then count from the other end, so turn limits that you found before
+// around: 40 to 180 becomes 0 to 140.
 constexpr int  SERVO_MIN[NUM_SERVOS]      = {0, 0, 0, 0};
 constexpr int  SERVO_MAX[NUM_SERVOS]      = {180, 180, 180, 180};
 constexpr bool SERVO_REVERSED[NUM_SERVOS] = {false, false, false, false};
