@@ -6,7 +6,7 @@
 //   DIRECT CONTROL (original):
 //     "0,+45"   -> servo[0] +45° relative
 //     "1,=120"  -> servo[1] to 120° absolute
-//     "0,=150;1,-20;2,+30" -> batch operations
+//     "0,=150;1,+20;2,-30" -> batch operations
 //
 //   INVERSE KINEMATICS (new):
 //     "IK,X=6,Y=3,Z=8"      -> Move end effector to (6,3,8) in cm

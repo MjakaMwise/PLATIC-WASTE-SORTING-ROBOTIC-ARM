@@ -90,4 +90,4 @@ STATUS             - Check where the arm currently is
 
 Your original direct control still works:
 ```
-0,=120;1,=45;2,=135    - Set specific angles
+0,=120;1,=110;2,=80    - Set specific angles
