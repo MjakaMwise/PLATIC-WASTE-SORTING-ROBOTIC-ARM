@@ -56,7 +56,7 @@ Then see if the servos turn the right way:
 | `1,+10` | lift the upper arm |
 | `2,+10` | lift the forearm (with 90), or bend it further down (with 0) |
 
-If one of them goes the other way, set its place in `SERVO_REVERSED` to `true`.
+If one of them goes the other way, set its place in `SERVO_REVERSED` to `true`. If you already found limits for that servo, turn them around too: 40 to 180 becomes 0 to 140.
 
 To finish, send `IK,X=8,Y=0,Z=5` and measure: the gripper must be 8 cm in front of the middle of the base and 5 cm above the table. If that is out of reach for your arm, take another point.
 

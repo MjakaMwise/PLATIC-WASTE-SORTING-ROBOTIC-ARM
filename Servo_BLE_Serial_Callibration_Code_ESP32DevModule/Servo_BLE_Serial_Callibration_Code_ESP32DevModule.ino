@@ -38,7 +38,9 @@ constexpr int NUM_SERVOS   = 4;
 const int SERVO_PINS[NUM_SERVOS] = {13, 14, 26, 27}; // Base, Shoulder, Elbow, Gripper
 
 // How far each servo may go, in degrees. A servo that turns the wrong way gets
-// "true". Copy what you find out to the top of RoboticArmControl.ino.
+// "true". Its angles then count from the other end, so turn limits that you
+// found before around: 40 to 180 becomes 0 to 140. Copy what you find out to the
+// top of RoboticArmControl.ino.
 constexpr int  SERVO_MIN[NUM_SERVOS]      = {0, 0, 0, 0};
 constexpr int  SERVO_MAX[NUM_SERVOS]      = {180, 180, 180, 180};
 constexpr bool SERVO_REVERSED[NUM_SERVOS] = {false, false, false, false};
