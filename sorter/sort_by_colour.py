@@ -103,7 +103,7 @@ def load_colours(file):
     settings = configparser.ConfigParser()
     colours = {}
     try:
-        settings.read(file, encoding="utf-8")
+        settings.read(file, encoding="utf-8-sig")       # some editors put a mark at the start
         for number in (1, 2):
             if settings.has_section(f"bin {number}"):
                 section = settings[f"bin {number}"]
@@ -239,7 +239,7 @@ def show(picture, box, text):
     cv2.rectangle(picture, (0, height - 40), (width, height), (0, 0, 0), cv2.FILLED)
     cv2.putText(picture, text, (10, height - 13), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1, cv2.LINE_AA)
     cv2.imshow("Sort by colour", picture)
-    key = chr(cv2.waitKey(1) & 0xFF)
+    key = chr(cv2.waitKey(1) & 0xFF).lower()    # Q also counts with Caps Lock on
     return "q" if cv2.getWindowProperty("Sort by colour", cv2.WND_PROP_VISIBLE) < 1 else key
 
 
